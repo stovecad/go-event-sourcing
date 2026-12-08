@@ -144,7 +144,7 @@ func disc02Churn(cell disc02Cell, names, orgs []string, f *disc02Fixture, reader
 		"status": status, "target_events_per_second": rate, "target_window_ns": window.Nanoseconds(),
 		"elapsed_ns": elapsed.Nanoseconds(), "committed_acknowledged_events": committed,
 		"achieved_events_per_second": float64(committed) / elapsed.Seconds(),
-		"observer_ns": observerNS, "worker_cycles": worker.cycles, "scanned_native_units": worker.scanned,
+		"observer_ns":                observerNS, "worker_cycles": worker.cycles, "scanned_native_units": worker.scanned,
 		"inserted": worker.inserted, "backlog_samples": backlog,
 		"backlog_cap": "10000 missing+pending pairs and 10000 queue events, sampled after each committed batch",
 	}
