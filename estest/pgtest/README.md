@@ -1,0 +1,9 @@
+# Real PostgreSQL testing fixture (candidate)
+
+`pgtest.Open(t)` returns a real fixture-owned pgxpool.Pool with all seven exact embedded migrations in a random owned schema. It never provisions a database, simulates a transaction, or uses production data. Use a dedicated disposable loopback TCP PostgreSQL 16 instance, database es105_test, role es105, PG_URL and ES105_DISPOSABLE_ONLY=1. Set ES105_REQUIRE_PG=1 to require tests; absent PG_URL is the only optional skip. Never use a shared instance. Each fixture owns at most four pool connections plus a separate setup/cleanup connection; bound test parallelism externally.
+
+Stop new work, cancel/join workers, return all connections, close rows, and end transactions before t.Cleanup. Register application-owned, explicitly schema-qualified RESTRICT cleanup after Open; it runs first. Unknown objects cause transactional cleanup failure, not CASCADE. Do not Close or reconfigure the returned pool. This is a trusted test-caller contract, not isolation from hostile code using the same database role.
+
+Setup uses a 10s work context, with separate bounded rollback/close allowances of 2s each. Cleanup waits up to 3s for Close, then uses a 10s SQL context plus 2s rollback and 2s connection-close allowances. The wait does not cancel Close. If pool drain fails, the test fails and retains the schema, reporting its safe identifier; discard the disposable database after the test process and its resources have ended. No forced backend termination. The application must independently bound its cleanup and test process. Unknown COMMIT is handled via a separate guarded connection, not a presumed rollback. No production rollout or network-fault guarantee.
+
+Candidate requires the full external Store/Projector/Reactor and negative lifecycle qualification before API acceptance. Run the existing locked mandatory PG16/race CI on the exact candidate.
