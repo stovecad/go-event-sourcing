@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
-# Ephemeral GitHub-hosted research-only stand. No benchmark invocation.
+# Ephemeral GitHub-hosted research-only stand. Explicit reviewed C0 pilot optional.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]] || { echo 'PREFLIGHT REFUSED: only disposable hosted runner'; exit 1; }
+pilot=${ES_DISC02_C0_PILOT:-0}
+driver_user=()
+if [[ "$pilot" == 1 ]]; then
+  [[ "${ES_DISC02_APPROVED_SHA:-}" == 07091384ab312e49d722e3ac5dda8b876480591d ]]
+  [[ "${ES_DISC02_REVIEW_RECEIPT:-}" == https://github.com/stovecad/go-event-sourcing/issues/16#issuecomment-7521009778 ]]
+  [[ "${ES_DISC02_WRAPPER_SHA:-}" =~ ^[0-9a-f]{40}$ && "${ES_DISC02_WRAPPER_REVIEW:-}" =~ ^https://github\.com/stovecad/go-event-sourcing/pull/21#(issuecomment-|pullrequestreview-)[0-9]+$ ]]
+  [[ "$(git rev-parse HEAD)" == "$ES_DISC02_APPROVED_SHA" && -z "$(git status --porcelain)" ]]
+  [[ "${ES_DISC02_EVIDENCE:-}" == "$RUNNER_TEMP/disc02-c0-evidence" && -d "$ES_DISC02_EVIDENCE" && ! -L "$ES_DISC02_EVIDENCE" ]]
+  driver_user=(--user "$(id -u):$(id -g)")
+elif [[ "$pilot" != 0 ]]; then
+  echo 'invalid pilot activation'; exit 1
+fi
 root=$(mktemp -d "$RUNNER_TEMP/es-disc02-cap.XXXXXX")
 pg="es-disc02-pg-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 driver="es-disc02-driver-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -12,6 +24,14 @@ cleanup() {
   set +e
   if (( driver_owned )); then docker stop -t 5 "$driver" >/dev/null && docker rm "$driver" >/dev/null || status=1; fi
   if (( pg_owned )); then docker stop -t 10 "$pg" >/dev/null && docker rm "$pg" >/dev/null || status=1; fi
+  if [[ "$pilot" == 1 ]] && mountpoint -q "$root/out"; then
+    if [[ -z "$(find "$root/out" -mindepth 1 ! -type f ! -type d -print -quit)" ]] &&
+       (( $(du -sb "$root/out" | cut -f1) <= 200*1024*1024 )); then
+      mkdir "$ES_DISC02_EVIDENCE/raw" && cp -a "$root/out/." "$ES_DISC02_EVIDENCE/raw/" || status=1
+    else
+      echo 'evidence inventory refused'; status=1
+    fi
+  fi
   for mount in "$root/out" "$root/pg"; do
     if mountpoint -q "$mount"; then sudo umount "$mount" || status=1; fi
   done
@@ -19,6 +39,10 @@ cleanup() {
     rm -rf -- "$root"
   else
     echo 'PREFLIGHT CLEANUP FAILED; isolated runner must be discarded'
+  fi
+  if [[ "$pilot" == 1 ]]; then
+    printf 'stand_cleanup_and_series_exit=%s\n' "$status" > "$ES_DISC02_EVIDENCE/stand-exit.txt" || status=1
+    (cd "$ES_DISC02_EVIDENCE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS) || status=1
   fi
   exit "$status"
 }
@@ -39,6 +63,10 @@ sudo mkfs.ext4 -q -F -m 0 "$root/out.img"
 sudo mount -o loop,nodev,nosuid "$root/pg.img" "$root/pg"
 sudo mount -o loop,nodev,nosuid "$root/out.img" "$root/out"
 sudo rmdir "$root/pg/lost+found"
+if [[ "$pilot" == 1 ]]; then
+  sudo rmdir "$root/out/lost+found"
+  sudo chown "$(id -u):$(id -g)" "$root/out"
+fi
 image=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
 docker pull "$image"
 docker run -d --name "$pg" --network none --cpus 4 --memory 8g --memory-swap 8g \
@@ -52,7 +80,7 @@ for ((i=0;i<40;i++)); do
   sleep 1
 done
 (( ready )) || { echo 'PREFLIGHT REFUSED: PG not ready'; exit 1; }
-docker run -d --name "$driver" --network "container:$pg" --cpus 4 --memory 2g --memory-swap 2g --read-only \
+docker run -d --name "$driver" --network "container:$pg" --cpus 4 --memory 2g --memory-swap 2g --read-only "${driver_user[@]}" \
   --mount "type=bind,src=$root/build,dst=/work,readonly" \
   --mount "type=bind,src=$root/out,dst=/out" \
   --mount "type=bind,src=$root/pg,dst=/pgdata-cap,readonly" \
@@ -65,4 +93,45 @@ timeout 20s docker exec \
   -e PG_URL='postgresql://es105:es105_disc02_fixture_only@127.0.0.1/es105_test?sslmode=disable' \
   -e ES105_DISPOSABLE_ONLY=1 -e ES105_REQUIRE_PG=1 "$driver" /work/disc02.test \
   -test.run='^TestDisc02StandPreflight$' -test.v -test.timeout=15s -disc02-preflight-only
-echo 'ES_DISC_02_PREFLIGHT_ONLY COMPLETE; no measurement executed'
+if [[ "$pilot" == 0 ]]; then
+  echo 'ES_DISC_02_PREFLIGHT_ONLY COMPLETE; no measurement executed'
+  exit 0
+fi
+for name in disc02.test manifest.json; do
+  host_hash=$(sha256sum "$root/build/$name" | cut -d' ' -f1)
+  mounted_hash=$(docker exec "$driver" sha256sum "/work/$name" | cut -d' ' -f1)
+  [[ "$host_hash" == "$mounted_hash" ]]
+  printf '%s %s\n' "$name" "$mounted_hash" >> "$root/out/mounted-sha256.txt"
+done
+[[ "$(git rev-parse HEAD)" == "$ES_DISC02_APPROVED_SHA" && -z "$(git status --porcelain)" ]]
+{
+  printf 'source=%s\nwrapper=%s\nwrapper_review=%s\ndriver_review=%s\n' "$ES_DISC02_APPROVED_SHA" "$ES_DISC02_WRAPPER_SHA" "$ES_DISC02_WRAPPER_REVIEW" "$ES_DISC02_REVIEW_RECEIPT"
+  git rev-parse HEAD^{tree}
+  git ls-tree -r HEAD
+  go version
+  uname -a
+  lscpu
+  df -B1 "$root/out" "$root/pg"
+  findmnt -n -o SOURCE,FSTYPE,OPTIONS --target "$root/pg"
+  printf 'pg_image=%s\n' "$(docker image inspect --format '{{.Id}}' "$image")"
+  docker exec "$pg" psql -X -U es105 -d es105_test -At -v ON_ERROR_STOP=1 -c "SELECT name||'='||setting FROM pg_settings WHERE name IN ('server_version','max_connections','autovacuum','shared_buffers','work_mem','maintenance_work_mem','wal_level','max_wal_size','synchronous_commit','fsync','random_page_cost','effective_cache_size') ORDER BY name"
+} > "$root/out/environment.txt"
+cp "$root/build/manifest.json" "$root/out/approved-manifest.json"
+echo 'ES_DISC_02_C0_EXACT_MOUNT PASS'
+timeout --kill-after=10s 2500s bash research/disc02/run-series.sh "$pg" "$driver" C0 discovery "$root/out" | tee "$root/out/series.log"
+python3 - "$root/out" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for i in range(4):
+    for variant in ("baseline", "prototype"):
+        p = root / f"C0-discovery-{i}-{variant}"
+        run = json.loads((p / "run.json").read_text())
+        cleanup = json.loads((p / "cleanup.json").read_text())
+        assert run["coverage"] == {"Expected": 11000, "Actual": 11000, "Missing": 0, "Extra": 0}
+        assert run["cell"] == "C0" and run["lane"] == "discovery" and run["variant"] == variant
+        assert cleanup["status"] == "PASS"
+        latency = json.loads((p / "discovery-latency.json").read_text())
+        assert latency["upper_bounds"]["count"] == latency["lower_bounds"]["count"] == 1000
+        print(f"{p.name}: coverage={run['coverage']} cycles={run['cycles']} observer_ns={run['observer_ns']} drain_ns={run['drain_ns']} latency={latency}")
+print("ES_DISC_02_C0_CALIBRATION_COMPLETE: 8 trials; not a formal speedup result")
+PY
