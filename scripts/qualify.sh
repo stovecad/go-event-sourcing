@@ -36,6 +36,9 @@ locks
 go vet -mod=readonly ./...
 go build -mod=readonly -trimpath -o "$scratch/esctl" ./cmd/esctl
 env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -count=1 -timeout=4m ./...
+# Verify the new toolkit under race without any PostgreSQL fixture environment.
+env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -race -count=1 -timeout=3m -v ./estest
+echo "ES_OSS_ESTEST_PURE_RACE PASS"
 # The real-PG suite must fail if the fixture is absent, not skip integration tests.
 test "${ES105_DISPOSABLE_ONLY:-}" = 1
 test "${ES105_REQUIRE_PG:-}" = 1
