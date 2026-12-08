@@ -234,7 +234,7 @@ func runMixedReactorLoad(t *testing.T, pool *pgxpool.Pool, size int) {
 	// The mixed-load test starts at a legitimate near-tail scan position.
 	// The existing full cyclic planner benchmark covers complete history
 	// traversal separately; this is not a claim of discovery from cursor 0.
-	mixedLoadExec(t, pool, "INSERT INTO es_reactor_seed_cursors(org_id,reactor,after_event_id) VALUES('org_A',$1,$2)", mixedLoadReactor, historyEnd)
+	mixedLoadExec(t, pool, "INSERT INTO es_reactor_seed_cursors(org_id,reactor,after_event_id,pass_ceiling) VALUES('org_A',$1,$2,$3)", mixedLoadReactor, historyEnd, active)
 	for _, table := range []string{"es_stored_events", "es_reactor_deliveries"} {
 		mixedLoadExec(t, pool, "ANALYZE "+table)
 	}
