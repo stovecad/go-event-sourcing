@@ -9,12 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Baseline characterization, deliberately NOT a fairness acceptance test:
-// PASS reproduces the defect on the unchanged seeder. The eventual fix
-// must replace the starvation assertions with bounded discovery assertions.
-// Real PostgreSQL commits establish every ordering boundary; no sleeps,
-// handler callbacks, claims, sequence manipulation or mocked database.
-func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
+// Positive fairness regression using actual commits and durable seed rows.
+// No handler, claim, sleeps, sequence manipulation or mocked database.
+func TestESREL01_SustainedTailDiscoversLateCommits(t *testing.T) {
 	pool := poolForTest(t)
 	c, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -23,10 +20,10 @@ func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
 		t.Fatalf("PG16 required: version=%d err=%v", version, err)
 	}
 	const rounds = 12
-	name := "rel01-baseline"
+	name := "rel01-fair"
 	store := fixtureStore()
 	worker := fixtureReactor(name, func(context.Context, EventEnvelope) error {
-		t.Fatal("baseline must not dispatch a handler")
+		t.Fatal("fairness test must not dispatch a handler")
 		return nil
 	})
 	appendIn := func(tx pgx.Tx, key AggregateKey, id string, events []Event) []EventEnvelope {
@@ -78,13 +75,13 @@ func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
 		}
 		return report
 	}
-	cursor := func() int64 {
+	cursor := func() (int64, int64) {
 		t.Helper()
-		var id int64
-		if err := pool.QueryRow(c, "SELECT after_event_id FROM es_reactor_seed_cursors WHERE org_id=$1 AND reactor=$2", worker.OrganizationID, name).Scan(&id); err != nil {
+		var id, high int64
+		if err := pool.QueryRow(c, "SELECT after_event_id,COALESCE(pass_ceiling,-1) FROM es_reactor_seed_cursors WHERE org_id=$1 AND reactor=$2", worker.OrganizationID, name).Scan(&id, &high); err != nil {
 			t.Fatal(err)
 		}
-		return id
+		return id, high
 	}
 	counts := func(id int64) (source, outbox, delivery int) {
 		t.Helper()
@@ -120,16 +117,8 @@ func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
 		id := fmt.Sprintf("rel01-tail-%02d", round)
 		return committed(fixtureKey(id), id, events)
 	}
-	assertFull := func(report ReactorSeedScanReport, round int) {
-		t.Helper()
-		if report.Scanned != maxReactorSeedBatch || report.Inserted != maxReactorSeedBatch ||
-			report.Wrapped || report.Deferred || report.Disabled || report.Scanned > maxReactorSeedScanEvents {
-			t.Fatalf("round %d expected full advancing page: %+v", round, report)
-		}
-	}
-
-	// Hold the lowest ID uncommitted while a different stream commits a full
-	// subscribed batch. Its lower ID is allocated but invisible to the seed.
+	// Three full batches make the first pass nontrivial. Two invisible
+	// lower IDs commit at different points behind the advancing cursor.
 	late, err := pool.Begin(c)
 	if err != nil {
 		t.Fatal(err)
@@ -137,75 +126,107 @@ func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
 	defer late.Rollback(c)
 	low := appendIn(late, fixtureKey("rel01-late"), "rel01-late", []Event{invite("reader")})[0]
 	first := tail(0)
-	if first[0].EventID <= low.EventID {
-		t.Fatal("fixture failed to allocate strictly higher tail IDs")
+	secondLate, err := pool.Begin(c)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer secondLate.Rollback(c)
+	low2 := appendIn(secondLate, fixtureKey("rel01-late2"), "rel01-late2", []Event{invite("reader")})[0]
+	second, third := tail(-1), tail(-2)
+	high := third[len(third)-1].EventID
 	assertCounts(low.EventID, 0, 0, 0)
-	assertFull(seed(true), 0)
-	after := cursor()
-	if after != first[len(first)-1].EventID || after <= low.EventID {
-		t.Fatalf("first durable cursor did not pass invisible low ID: %d", after)
+	assertCounts(low2.EventID, 0, 0, 0)
+	check := func(report ReactorSeedScanReport, scanned, inserted int, wrapped bool) {
+		t.Helper()
+		if report.Scanned != scanned || report.Inserted != inserted || report.Wrapped != wrapped || report.Deferred || report.Disabled {
+			t.Fatalf("unexpected seed report: %+v want %d/%d/%v", report, scanned, inserted, wrapped)
+		}
 	}
-	totalDeliveries(maxReactorSeedBatch)
+	check(seed(true), 64, 64, false)
+	after, h := cursor()
+	if after != first[len(first)-1].EventID || h != high || after <= low.EventID {
+		t.Fatalf("first pass cursor/ceiling=%d/%d", after, h)
+	}
 	if err := late.Commit(c); err != nil {
 		t.Fatal(err)
 	}
 	assertCounts(low.EventID, 1, 1, 0)
-	t.Logf("ES_REL_01_LATE_COMMIT low=%d cursor=%d source=1 outbox=1 delivery=0", low.EventID, after)
-
-	for round := 1; round <= rounds; round++ {
-		batch := tail(round)
-		last := batch[len(batch)-1].EventID
-		if batch[0].EventID <= after {
-			t.Fatal("tail did not advance")
-		}
-		if round == 1 {
-			// A losing worker sees a durable cursor lock and cannot seed
-			// around it; rollback of a full page leaves both rows and cursor
-			// unchanged. Neither operation is an artificial reset.
-			lock, err := pool.Begin(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lock.Rollback(c)
-			var locked int64
-			if err := lock.QueryRow(c, "SELECT after_event_id FROM es_reactor_seed_cursors WHERE org_id=$1 AND reactor=$2 FOR UPDATE",
-				worker.OrganizationID, name).Scan(&locked); err != nil || locked != after {
-				t.Fatalf("cursor lock: %d err=%v", locked, err)
-			}
-			deferred := seed(true)
-			if !deferred.Deferred || deferred.Scanned != 0 || deferred.Inserted != 0 || deferred.Wrapped {
-				t.Fatalf("competing seed was not deferred: %+v", deferred)
-			}
-			if err := lock.Rollback(c); err != nil {
-				t.Fatal(err)
-			}
-			assertFull(seed(false), round)
-			if cursor() != after {
-				t.Fatal("rolled-back seed advanced cursor")
-			}
-			assertCounts(batch[0].EventID, 1, 1, 0)
-			totalDeliveries(maxReactorSeedBatch)
-			t.Log("ES_REL_01_CURSOR_LOCK_AND_ROLLBACK PASS")
-		}
-		// Recreate worker value, keeping the same durable tenant/name.
-		// Discovery cannot depend on a process-local cursor.
+	above := tail(1)
+	// Existing row contention, followed by rollback of actual seed work.
+	lock, err := pool.Begin(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(c)
+	var locked int64
+	if err := lock.QueryRow(c, "SELECT after_event_id FROM es_reactor_seed_cursors WHERE org_id=$1 AND reactor=$2 FOR UPDATE",
+		worker.OrganizationID, name).Scan(&locked); err != nil || locked != after {
+		t.Fatalf("cursor lock: %d err=%v", locked, err)
+	}
+	deferred := seed(true)
+	if !deferred.Deferred || deferred.Scanned != 0 || deferred.Inserted != 0 || deferred.Wrapped {
+		t.Fatalf("competing seed: %+v", deferred)
+	}
+	if err := lock.Rollback(c); err != nil {
+		t.Fatal(err)
+	}
+	check(seed(false), 64, 64, false)
+	if a, h := cursor(); a != after || h != high {
+		t.Fatalf("rollback changed durable cursor/ceiling: %d/%d", a, h)
+	}
+	assertCounts(second[0].EventID, 1, 1, 0)
+	totalDeliveries(64)
+	// Fresh worker has no process-local pass state. A successful physical
+	// COMMIT whose report is discarded models the caller losing the ACK.
+	worker = fixtureReactor(name, worker.Handle)
+	_ = seed(true)
+	if a, h := cursor(); a != second[len(second)-1].EventID || h != high {
+		t.Fatalf("lost report/restart changed ceiling: %d/%d", a, h)
+	}
+	totalDeliveries(128)
+	assertCounts(above[0].EventID, 1, 1, 0)
+	if err := secondLate.Commit(c); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(low2.EventID, 1, 1, 0)
+	tail(2)
+	check(seed(true), 64, 64, true)
+	if a, h := cursor(); a != 0 || h != -1 {
+		t.Fatalf("exact batch at H did not wrap: %d/%d", a, h)
+	}
+	assertCounts(above[0].EventID, 1, 1, 0)
+	totalDeliveries(192)
+	// Continue replenishing the tail. First subsequent pass MUST discover
+	// both late IDs, before all higher missing deliveries can be seeded.
+	tail(3)
+	report := seed(true)
+	if report.Inserted != 64 || report.Scanned > maxReactorSeedScanEvents {
+		t.Fatalf("next pass resource bound: %+v", report)
+	}
+	assertCounts(low.EventID, 1, 1, 1)
+	assertCounts(low2.EventID, 1, 1, 1)
+	totalDeliveries(256)
+	t.Logf("ES_REL_01_LATE_DISCOVERY_PASS low=%d second=%d old_ceiling=%d sustained_tail=true", low.EventID, low2.EventID, high)
+	wraps := 1
+	for round := 4; round <= rounds; round++ {
+		tail(round)
 		worker = fixtureReactor(name, worker.Handle)
 		report := seed(true)
-		assertFull(report, round)
-		if got := cursor(); got != last {
-			t.Fatalf("round %d durable cursor=%d want=%d", round, got, last)
+		if report.Scanned > maxReactorSeedScanEvents || report.Inserted > maxReactorSeedBatch || report.Deferred {
+			t.Fatalf("round %d resource bound: %+v", round, report)
 		}
-		after = last
-		assertCounts(low.EventID, 1, 1, 0)
-		assertCounts(last, 1, 1, 1)
-		totalDeliveries((round + 1) * maxReactorSeedBatch)
-		t.Logf("ES_REL_01_STARVED round=%d cursor=%d scanned=%d inserted=%d wrapped=%v late_delivery=0", round, after, report.Scanned, report.Inserted, report.Wrapped)
+		if report.Wrapped {
+			wraps++
+		}
+		assertCounts(low.EventID, 1, 1, 1)
+		assertCounts(low2.EventID, 1, 1, 1)
 	}
-	t.Logf("ES_REL_01_BASELINE_STARVATION_REPRODUCED rounds=%d late=%d cursor=%d seeded=%d", rounds, low.EventID, after, (rounds+1)*maxReactorSeedBatch)
+	if wraps < 2 {
+		t.Fatalf("sustained writer prevented repeated wraps: %d", wraps)
+	}
 
-	// Negative controls: a rolled-back source must never become eligible.
-	// Foreign tenant and unsubscribed type must not create deliveries.
+	// Controls: aborted source, other tenant, unsubscribed type, and a
+	// committed source lacking an outbox identity must not be seeded.
 	aborted, err := pool.Begin(c)
 	if err != nil {
 		t.Fatal(err)
@@ -220,25 +241,23 @@ func TestESREL01_BaselineSustainedTailStarvesLateCommit(t *testing.T) {
 	foreign := committed(foreignKey, "rel01-foreign", []Event{invite("reader")})[0]
 	unsubscribed := committed(fixtureKey("rel01-unsubscribed"), "rel01-unsubscribed",
 		[]Event{{Type: "MembershipActivated", SchemaVersion: 1, Payload: []byte("{}")}})[0]
-	// Stop replenishing subscribed events: the original algorithm can now
-	// wrap. This control proves that the defect is discovery starvation, not
-	// an invalid event, claim backlog or handler failure.
-	wrap := seed(true)
-	if !wrap.Wrapped || wrap.Inserted != 0 || cursor() != 0 {
-		t.Fatalf("finite-tail control did not wrap: %+v", wrap)
+	noOutbox := committed(fixtureKey("rel01-no-outbox"), "rel01-no-outbox", []Event{invite("reader")})[0]
+	if _, err := pool.Exec(c, "DELETE FROM es_outbox WHERE event_id=$1", noOutbox.EventID); err != nil {
+		t.Fatal(err)
 	}
-	recovered := seed(true)
-	if recovered.Inserted != 1 || recovered.Scanned > maxReactorSeedScanEvents {
-		t.Fatalf("finite-tail control failed to discover low ID: %+v", recovered)
+	// Finite drain after sustained-write assertion, not the discovery gate.
+	for i := 0; i < 32; i++ {
+		report := seed(true)
+		if report.Scanned > maxReactorSeedScanEvents || report.Inserted > maxReactorSeedBatch {
+			t.Fatalf("drain resource bound: %+v", report)
+		}
 	}
-	assertCounts(low.EventID, 1, 1, 1)
 	assertCounts(ghost.EventID, 0, 0, 0)
 	assertCounts(foreign.EventID, 1, 1, 0)
 	assertCounts(unsubscribed.EventID, 1, 1, 0)
-	totalDeliveries((rounds+1)*maxReactorSeedBatch + 1)
-	if again := seed(true); again.Inserted != 0 {
-		t.Fatalf("duplicate seed on repeat pass: %+v", again)
-	}
+	assertCounts(noOutbox.EventID, 1, 0, 0)
 	assertCounts(low.EventID, 1, 1, 1)
-	t.Logf("ES_REL_01_FINITE_TAIL_CONTROL PASS low=%d recovered=1 foreign=0 unsubscribed=0 rollback=0 duplicate=0", low.EventID)
+	assertCounts(low2.EventID, 1, 1, 1)
+	totalDeliveries((rounds+3)*maxReactorSeedBatch + 2)
+	t.Logf("ES_REL_01_FAIRNESS_PASS wraps=%d, late=2, rollback/defer/lost-report/tenant/type/outbox/dedup PASS", wraps)
 }
