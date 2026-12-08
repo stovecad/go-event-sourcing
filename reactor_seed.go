@@ -17,10 +17,12 @@ import (
 // ensuring lower event IDs that commit late are discovered on later passes.
 const maxReactorSeedScanEvents = 2048
 
-// One indexed tenant lookup at pass start; never refresh during the pass.
+// One tenant lookup at pass start; never refresh during the pass.
+// Equal bounds plus both order keys discourage a global event_id PK walk
+// through a foreign-tenant tail; keep the (org_id,event_id) range explicit.
 const reactorSeedCeilingQuery = `SELECT COALESCE((
- SELECT event_id FROM es_stored_events WHERE org_id=$1
- ORDER BY event_id DESC LIMIT 1
+ SELECT event_id FROM es_stored_events WHERE org_id >= $1 AND org_id <= $1
+ ORDER BY org_id DESC,event_id DESC LIMIT 1
 ),0)`
 
 const reactorSeedPageQuery = `WITH source_page AS MATERIALIZED (
