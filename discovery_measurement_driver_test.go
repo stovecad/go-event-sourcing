@@ -1,3 +1,5 @@
+//go:build linux
+
 package eventsourcing
 
 // Research driver only. The default mandatory test lane validates the
