@@ -151,7 +151,7 @@ func (f *fixture) admin(ctx context.Context) (*pgx.Conn, error) {
 // setup marks eligibility only after every DDL operation succeeds, immediately
 // before physical COMMIT. A known CREATE collision never grants ownership.
 // loseResponse is a private test seam, not a public transaction wrapper.
-func (f *fixture) setup(ctx context.Context, loseResponse bool) (err error) {
+func (f *fixture) setup(ctx context.Context, loseResponse, abort bool) (err error) {
 	conn, err := f.admin(ctx)
 	if err != nil {
 		return err
@@ -185,6 +185,9 @@ func (f *fixture) setup(ctx context.Context, loseResponse bool) (err error) {
 		if _, err := tx.Exec(ctx, string(sql)); err != nil {
 			return errors.New("pgtest: migration failed: " + name)
 		}
+	}
+	if abort {
+		return errors.New("pgtest: synthetic setup rollback")
 	}
 	f.mayOwn = true
 	f.allowAbsent = true
@@ -317,7 +320,7 @@ func Open(t testing.TB) *pgxpool.Pool {
 	t.Cleanup(func() { f.cleanup(t) })
 	ctx, cancel := context.WithTimeout(context.Background(), setupLimit)
 	defer cancel()
-	if err := f.setup(ctx, false); err != nil {
+	if err := f.setup(ctx, false, false); err != nil {
 		t.Fatalf("%s; fixture %s", err, f.name)
 	}
 	path := f.schema() + ", pg_catalog"

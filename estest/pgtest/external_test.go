@@ -18,7 +18,15 @@ type added struct {
 	Label string `json:"label"`
 }
 
-var codec = es.TypedEventCodec[added]{Type: "LabelAdded", SchemaVersion: 1}
+var codec = es.TypedEventCodec[added]{
+	Type: "LabelAdded", SchemaVersion: 1,
+	Validate: func(e added) error {
+		if e.Label == "" {
+			return errors.New("empty label")
+		}
+		return nil
+	},
+}
 var key = es.AggregateKey{OrganizationID: "test-org", AggregateType: "labels", AggregateID: "one"}
 
 func storeFor(t *testing.T) es.Store {
@@ -152,7 +160,7 @@ func TestExternalProjection(t *testing.T) {
 					if _, err := codec.DecodeEnvelope(ev); err != nil {
 						return err
 					}
-					tag, err := tx.Exec(c, "INSERT INTO "+table+" VALUES($1,$2,$3,$4,$5) ON CONFLICT(generation,org,typ,id) DO UPDATE SET version=EXCLUDED.version WHERE "+table+".version=EXCLUDED.version-1", generation, k.OrganizationID, k.AggregateType, k.AggregateID, ev.StreamVersion)
+					tag, err := tx.Exec(c, "INSERT INTO "+table+" AS rm VALUES($1,$2,$3,$4,$5) ON CONFLICT(generation,org,typ,id) DO UPDATE SET version=EXCLUDED.version WHERE rm.version=EXCLUDED.version-1", generation, k.OrganizationID, k.AggregateType, k.AggregateID, ev.StreamVersion)
 					if err != nil || tag.RowsAffected() != 1 {
 						return errors.New("projection write failed")
 					}
@@ -211,6 +219,9 @@ func TestExternalReactor(t *testing.T) {
 	writer.Release()
 	wantKey, err := es.ReactorIdempotencyKey(key.OrganizationID, "handler", event.EventID)
 	require(t, err)
+	reader, err := pool.Acquire(ctx)
+	require(t, err)
+	defer reader.Release()
 	var attempts []string
 	var first es.ReactorDelivery
 	r := es.Reactor{
@@ -220,7 +231,7 @@ func TestExternalReactor(t *testing.T) {
 			var status string
 			var attempt int
 			var lease bool
-			if err := pool.QueryRow(c, "SELECT status,attempts,lease_token IS NOT NULL FROM es_reactor_deliveries WHERE reactor='handler' AND event_id=$1", ev.EventID).Scan(&status, &attempt, &lease); err != nil || status != "inflight" || attempt != delivery.Attempt || !lease {
+			if err := reader.QueryRow(c, "SELECT status,attempts,lease_token IS NOT NULL FROM es_reactor_deliveries WHERE reactor='handler' AND event_id=$1", ev.EventID).Scan(&status, &attempt, &lease); err != nil || status != "inflight" || attempt != delivery.Attempt || !lease {
 				return errors.New("claim COMMIT not visible in handler")
 			}
 			if delivery.IdempotencyKey != wantKey || ev.EventID != event.EventID {
