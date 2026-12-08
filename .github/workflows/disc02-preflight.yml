@@ -1,0 +1,100 @@
+# Research-only stand: default preflight, reviewed C0 opt-in.
+name: ES-DISC-02 stand preflight (research only)
+on:
+  pull_request:
+    paths:
+      - 'research/disc02/**'
+      - 'discovery_measurement_driver_test.go'
+      - '.github/workflows/disc02-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.event.pull_request.number == 21 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'research/es-disc-02-driver'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ''
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify one-commit C0 activation
+        id: gate
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          echo 'pilot=0' >> "$GITHUB_OUTPUT"
+          activation=research/disc02/c0-comparable.activate
+          [[ "$PR_ACTION" == synchronize && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 0
+          [[ "$(git rev-parse HEAD^2)" == "$PR_HEAD" ]]
+          [[ "$(git diff-tree --no-commit-id --name-status -r "$PR_HEAD")" == "$(printf 'A\t%s' "$activation")" ]] || exit 0
+          [[ "$(git rev-list --parents -n1 "$PR_HEAD" | wc -w)" == 2 ]]
+          mapfile -t request < <(git show "$PR_HEAD:$activation")
+          [[ "${#request[@]}" == 3 && "${request[0]}" == "wrapper=$(git rev-parse "$PR_HEAD^")" ]]
+          [[ "${request[1]}" =~ ^review=https://github\.com/stovecad/go-event-sourcing/pull/21#(issuecomment-|pullrequestreview-)[0-9]+$ ]]
+          [[ "${request[2]}" =~ ^driver_review=https://github\.com/stovecad/go-event-sourcing/issues/16#issuecomment-[0-9]+$ ]]
+          echo "driver_review=${request[2]#driver_review=}" >> "$GITHUB_OUTPUT"
+          echo "wrapper_review=${request[1]#review=}" >> "$GITHUB_OUTPUT"
+          echo "wrapper_sha=${request[0]#wrapper=}" >> "$GITHUB_OUTPUT"
+          echo 'pilot=1' >> "$GITHUB_OUTPUT"
+      - name: Compile, verify limits and run untimed C0 controls (NO measurement)
+        if: steps.gate.outputs.pilot != '1'
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          go mod download all
+          git diff --exit-code -- go.mod go.sum
+          bash -n research/disc02/preflight.sh research/disc02/run-series.sh
+          bash research/disc02/ci-preflight.sh
+      - name: Execute exact approved comparable C0 discovery
+        if: steps.gate.outputs.pilot == '1'
+        timeout-minutes: 50
+        shell: bash
+        env:
+          ES_DISC02_C0_PILOT: '1'
+          ES_DISC02_WRAPPER_REVIEW: ${{ steps.gate.outputs.wrapper_review }}
+          ES_DISC02_WRAPPER_SHA: ${{ steps.gate.outputs.wrapper_sha }}
+          ES_DISC02_DRIVER_REVIEW: ${{ steps.gate.outputs.driver_review }}
+        run: |
+          set -euo pipefail
+          export ES_DISC02_APPROVED_SHA="$ES_DISC02_WRAPPER_SHA"
+          export ES_DISC02_REVIEW_RECEIPT="$ES_DISC02_DRIVER_REVIEW"
+          export ES_DISC02_EVIDENCE="$RUNNER_TEMP/disc02-c0-evidence"
+          mkdir -m 700 "$ES_DISC02_EVIDENCE"
+          launcher="$GITHUB_WORKSPACE/research/disc02/ci-preflight.sh"
+          git worktree add --detach "$RUNNER_TEMP/disc02-approved" "$ES_DISC02_APPROVED_SHA"
+          cd "$RUNNER_TEMP/disc02-approved"
+          [[ "$(git rev-parse HEAD)" == "$ES_DISC02_APPROVED_SHA" && -z "$(git status --porcelain)" ]]
+          go mod download all
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+          bash -n "$launcher" research/disc02/preflight.sh research/disc02/run-series.sh
+          bash "$launcher"
+      - name: Retain C0 evidence even on failed trial
+        if: always() && steps.gate.outputs.pilot == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: disc02-c0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/disc02-c0-evidence/
+          if-no-files-found: error
+          retention-days: 30
