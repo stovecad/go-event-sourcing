@@ -167,7 +167,26 @@ func TestRealCloseRejectsAcquireWithSpareCapacity(t *testing.T) {
 	if f.pool.Stat().AcquiredConns() != 1 || f.pool.Config().MaxConns != 4 {
 		t.Fatal("spare capacity precondition")
 	}
+	// Prewarm a spare connection. Otherwise the first Acquire can race
+	// construction cancellation by Close instead of observing ErrClosedPool.
+	spare, err := f.pool.Acquire(c)
+	if err != nil {
+		t.Fatal("prewarm spare")
+	}
+	spare.Release()
+	if f.pool.Stat().IdleConns() < 1 {
+		t.Fatal("idle spare precondition")
+	}
 	done := startClose(f.pool)
+	defer func() {
+		borrow.Release()
+		released = true
+		if err := waitClose(c, done); err != nil {
+			t.Error("Close did not complete after release")
+			return
+		}
+		f.pool = nil
+	}()
 	observe, cancel := context.WithTimeout(c, 2*time.Second)
 	defer cancel()
 	for {
@@ -193,16 +212,6 @@ func TestRealCloseRejectsAcquireWithSpareCapacity(t *testing.T) {
 	if !errors.Is(f.drop(c), errSessions) {
 		t.Fatal("live pool schema not retained")
 	}
-	// Deferred release allows the actual fixture cleanup to drain. Avoid
-	// starting a second Close concurrently: join the first in a defer.
-	defer func() {
-		borrow.Release()
-		released = true
-		if err := waitClose(c, done); err != nil {
-			t.Error("Close did not complete after release")
-		}
-		f.pool = nil
-	}()
 	t.Log("DX02C_CLOSED_POOL_SPARE_CAPACITY PASS")
 }
 
