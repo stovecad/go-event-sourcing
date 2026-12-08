@@ -1941,7 +1941,7 @@ func TestProto_14_MixedTenantTypeAndOutboxEligibility(t *testing.T) {
 }
 
 // Independent backend verification after a physical COMMIT whose response was
- // deliberately lost. Never infer success from the returned report.
+// deliberately lost. Never infer success from the returned report.
 func protoReadOtherBackend(t *testing.T, c context.Context, pool *pgxpool.Pool, commitPID uint32, check func(*pgxpool.Conn)) {
 	t.Helper()
 	a, err := pool.Acquire(c)
