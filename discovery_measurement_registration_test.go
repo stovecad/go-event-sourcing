@@ -14,13 +14,13 @@ import (
 
 type disc02NativeCounters struct {
 	PrototypeTicks, PrototypeCandidateAttempts, PrototypeConsumedPrefix, PrototypeCompleted int64
-	ReactorTicks, BaselineWraps, BaselineDeferred                                            int64
+	ReactorTicks, BaselineWraps, BaselineDeferred                                           int64
 }
 
 type disc02LateProof struct {
 	LowID, HighFirstID, HighLastID, HighCount int64
-	StepNS, LowCommittedNS                  int64
-	LowerNS, UpperNS                        []int64
+	StepNS, LowCommittedNS                    int64
+	LowerNS, UpperNS                          []int64
 }
 
 // Hold a low-ID physical transaction while committing 64 higher IDs on a
