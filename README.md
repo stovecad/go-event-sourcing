@@ -1,6 +1,6 @@
 # Go Event Sourcing
 
-A framework-agnostic PostgreSQL event-sourcing library for Go. It is a library, not a service, ORM or authorization framework. The initial release is under preparation.
+A framework-agnostic PostgreSQL event-sourcing library for Go. It is a library, not a service, ORM or authorization framework. The first standalone version, [v0.1.0](https://github.com/stovecad/go-event-sourcing/tree/v0.1.0), is available as a Go module. The library is designed for operational safety; see the documented limitations before deploying.
 
 ## Features
 
@@ -10,7 +10,36 @@ See [Quickstart](QUICKSTART.md), [API and integration contract](API.md), [limita
 
 ## Installation
 
-After a release is available, pin its exact version in your application's Go module. Import `github.com/stovecad/go-event-sourcing` as package `eventsourcing` (or alias `es`). Minimum Go version: 1.25.0; pgx/v5 v5.9.2. Use a supported, patched Go toolchain. PostgreSQL 16 is the tested database baseline.
+From your application's Go module, pin the released version:
+
+```sh
+go get github.com/stovecad/go-event-sourcing@v0.1.0
+```
+
+Import `github.com/stovecad/go-event-sourcing` as package `eventsourcing` (or alias `es`). Minimum Go version: 1.25.0; pgx/v5 v5.9.2. Use a supported, patched Go toolchain. PostgreSQL 16 is the tested database baseline.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    C["Domain command"] --> A["Private aggregate: validate and stage events"]
+    A --> T["Caller-owned PostgreSQL transaction"]
+    subgraph TX["Atomic command transaction"]
+        T --> F["Fresh authorization and command identity checks"]
+        F --> CAS["Expected-version CAS"]
+        CAS --> E["Immutable events and outbox rows"]
+        E --> R["Application authority writes and command receipt"]
+    end
+    R --> K["Physical COMMIT"]
+    K --> ACK["AcceptCommitted on the private aggregate"]
+    K --> P["Projection: read model and checkpoint"]
+    K --> D["Reactor: fenced at-least-once delivery"]
+    D --> I["External effect with provider-side idempotency"]
+    K --> H["Bounded replay / snapshots"]
+    H --> A
+```
+
+The application owns transaction boundaries and authorization. Replay and projections must not emit external effects. A failed or unknown COMMIT is not a successful acknowledgment; resolve the original receipt under fresh authorization. Delivery is at least once, not exactly once. See [API and integration contract](API.md).
 
 ## Ownership
 
@@ -20,7 +49,7 @@ The six numbered SQL migrations are unchanged. Use `MigrationSQL(name)` to obtai
 
 ## Development
 
-Use GOWORK=off and locked dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md). Real-PG tests require a disposable PostgreSQL 16 database; never run tests on shared or production data.
+Use GOWORK=off and locked dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [disposable PostgreSQL walkthrough](QUICKSTART.md#4-run-the-real-postgresql-transaction-test). Real-PG tests require a disposable PostgreSQL 16 database; never run tests on shared or production data.
 
 ## License
 
