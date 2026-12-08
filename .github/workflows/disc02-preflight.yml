@@ -41,18 +41,20 @@ jobs:
         run: |
           set -euo pipefail
           echo 'pilot=0' >> "$GITHUB_OUTPUT"
-          activation=research/disc02/c0-pilot.activate
+          activation=research/disc02/c0-comparable.activate
           [[ "$PR_ACTION" == synchronize && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 0
           [[ "$(git rev-parse HEAD^2)" == "$PR_HEAD" ]]
           [[ "$(git diff-tree --no-commit-id --name-status -r "$PR_HEAD")" == "$(printf 'A\t%s' "$activation")" ]] || exit 0
           [[ "$(git rev-list --parents -n1 "$PR_HEAD" | wc -w)" == 2 ]]
           mapfile -t request < <(git show "$PR_HEAD:$activation")
-          [[ "${#request[@]}" == 2 && "${request[0]}" == "wrapper=$(git rev-parse "$PR_HEAD^")" ]]
+          [[ "${#request[@]}" == 3 && "${request[0]}" == "wrapper=$(git rev-parse "$PR_HEAD^")" ]]
           [[ "${request[1]}" =~ ^review=https://github\.com/stovecad/go-event-sourcing/pull/21#(issuecomment-|pullrequestreview-)[0-9]+$ ]]
+          [[ "${request[2]}" =~ ^driver_review=https://github\.com/stovecad/go-event-sourcing/issues/16#issuecomment-[0-9]+$ ]]
+          echo "driver_review=${request[2]#driver_review=}" >> "$GITHUB_OUTPUT"
           echo "wrapper_review=${request[1]#review=}" >> "$GITHUB_OUTPUT"
           echo "wrapper_sha=${request[0]#wrapper=}" >> "$GITHUB_OUTPUT"
           echo 'pilot=1' >> "$GITHUB_OUTPUT"
-      - name: Compile and verify actual stand limits (NO measurement)
+      - name: Compile, verify limits and run untimed C0 controls (NO measurement)
         if: steps.gate.outputs.pilot != '1'
         timeout-minutes: 12
         shell: bash
@@ -64,7 +66,7 @@ jobs:
           git diff --exit-code -- go.mod go.sum
           bash -n research/disc02/preflight.sh research/disc02/run-series.sh
           bash research/disc02/ci-preflight.sh
-      - name: Execute exact approved C0 discovery calibration
+      - name: Execute exact approved comparable C0 discovery
         if: steps.gate.outputs.pilot == '1'
         timeout-minutes: 50
         shell: bash
@@ -72,10 +74,11 @@ jobs:
           ES_DISC02_C0_PILOT: '1'
           ES_DISC02_WRAPPER_REVIEW: ${{ steps.gate.outputs.wrapper_review }}
           ES_DISC02_WRAPPER_SHA: ${{ steps.gate.outputs.wrapper_sha }}
+          ES_DISC02_DRIVER_REVIEW: ${{ steps.gate.outputs.driver_review }}
         run: |
           set -euo pipefail
-          export ES_DISC02_APPROVED_SHA=07091384ab312e49d722e3ac5dda8b876480591d
-          export ES_DISC02_REVIEW_RECEIPT=https://github.com/stovecad/go-event-sourcing/issues/16#issuecomment-7521009778
+          export ES_DISC02_APPROVED_SHA="$ES_DISC02_WRAPPER_SHA"
+          export ES_DISC02_REVIEW_RECEIPT="$ES_DISC02_DRIVER_REVIEW"
           export ES_DISC02_EVIDENCE="$RUNNER_TEMP/disc02-c0-evidence"
           mkdir -m 700 "$ES_DISC02_EVIDENCE"
           launcher="$GITHUB_WORKSPACE/research/disc02/ci-preflight.sh"

@@ -294,6 +294,7 @@ func disc02New(c context.Context, research bool, maxConns int32) (*disc02Fixture
 	}
 	path := f.schema + ", pg_catalog"
 	pc.ConnConfig = f.connection(path)
+	pc.ConnConfig.Tracer = disc02Tracer{}
 	pc.MaxConns = maxConns
 	pc.MinConns = 0
 	pc.AfterConnect = func(c context.Context, conn *pgx.Conn) error {
@@ -498,8 +499,8 @@ func TestDisc02Driver(t *testing.T) {
 		t.Log("ES_DISC_02_MEASUREMENTS NOT_RUN (explicit reviewed command required)")
 		return
 	}
-	if *disc02PreflightOnly {
-		t.Fatal("preflight and measurement modes are mutually exclusive")
+	if *disc02PreflightOnly || *disc02ControlsOnly {
+		t.Fatal("preflight, controls and measurement modes are mutually exclusive")
 	}
 	if *disc02Review == "" || os.Getenv("ES_DISC02_PREFLIGHT") != "PASS" || disc02LocalCaps() != nil {
 		t.Fatal("stand safety gate not satisfied")
@@ -671,13 +672,22 @@ func TestDisc02Driver(t *testing.T) {
 		return scanned, inserted, nil
 	}
 
-	// One observed idle scheduling cycle, not an assertion of full-pass cost.
-	idle := time.Now()
-	_, _, err = step(work)
-	if err != nil {
-		t.Fatal("idle tick")
+	// C0 uses a complete fixed-H baseline pass, not a single idle tick.
+	comparable := cell.ID == "C0" && *disc02Lane == "discovery"
+	var idleNS int64
+	if comparable {
+		proof, err := disc02C0Idle(work, f, reader, reactors[0], cell.History)
+		if err != nil || disc02Write(dir, "idle-proof.json", proof) != nil {
+			t.Fatal("C0 idle proof", err)
+		}
+	} else {
+		idle := time.Now()
+		_, _, err = step(work)
+		if err != nil {
+			t.Fatal("idle tick")
+		}
+		idleNS = time.Since(idle).Nanoseconds()
 	}
-	idleNS := time.Since(idle).Nanoseconds()
 	var historyHigh int64
 	if err := reader.QueryRow(work, "SELECT COALESCE(max(event_id),0) FROM es_stored_events").Scan(&historyHigh); err != nil {
 		t.Fatal("history high water")
@@ -757,51 +767,61 @@ func TestDisc02Driver(t *testing.T) {
 	if observations == nil {
 		observations = newDisc02Observations(observationCell, names, samples)
 	}
-	for {
-		if drain.Err() != nil || disc02DiskCaps() != nil {
-			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
+	var comparableDrain disc02C0DrainResult
+	if comparable {
+		comparableDrain, err = disc02C0Drain(drain, f, reader, reactors[0], cell, observations, historyHigh, start)
+		if disc02Write(dir, "c0-phases.json", comparableDrain) != nil || err != nil {
+			t.Fatal("C0 measured drain failed", err)
 		}
-		sc, ins, err := step(drain)
-		if err != nil {
-			t.Fatal("discovery/claim step failed")
-		}
-		scanned += int64(sc)
-		inserted += int64(ins)
-		cycles++
-		observe := time.Now()
-		v, err = disc02Check(drain, reader, names, orgs)
-		if err == nil {
-			err = observations.poll(drain, reader, historyHigh, start)
-		}
-		observerNS += time.Since(observe).Nanoseconds()
-		if err != nil || v.Extra != 0 || v.Expected > 1100000 || v.Actual > 1100000 {
-			t.Fatal("eligibility or pair cap")
-		}
-		if v.Missing != 0 {
-			continue
-		}
-		if *disc02Lane == "kernel" {
-			var pending int64
-			if err := reader.QueryRow(drain, "SELECT count(*) FROM es_reactor_deliveries WHERE status<>'delivered'").Scan(&pending); err != nil {
-				t.Fatal("delivery status")
+		scanned, inserted, cycles = comparableDrain.Scanned, comparableDrain.Inserted, comparableDrain.Cycles
+		observerNS, v, counters = comparableDrain.ObserverNS, comparableDrain.Coverage, comparableDrain.Counters
+	} else {
+		for {
+			if drain.Err() != nil || disc02DiskCaps() != nil {
+				t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
 			}
-			if pending != 0 {
+			sc, ins, err := step(drain)
+			if err != nil {
+				t.Fatal("discovery/claim step failed")
+			}
+			scanned += int64(sc)
+			inserted += int64(ins)
+			cycles++
+			observe := time.Now()
+			v, err = disc02Check(drain, reader, names, orgs)
+			if err == nil {
+				err = observations.poll(drain, reader, historyHigh, start)
+			}
+			observerNS += time.Since(observe).Nanoseconds()
+			if err != nil || v.Extra != 0 || v.Expected > 1100000 || v.Actual > 1100000 {
+				t.Fatal("eligibility or pair cap")
+			}
+			if v.Missing != 0 {
 				continue
 			}
+			if *disc02Lane == "kernel" {
+				var pending int64
+				if err := reader.QueryRow(drain, "SELECT count(*) FROM es_reactor_deliveries WHERE status<>'delivered'").Scan(&pending); err != nil {
+					t.Fatal("delivery status")
+				}
+				if pending != 0 {
+					continue
+				}
+			}
+			if f.research {
+				var queued int
+				if err := reader.QueryRow(drain, "SELECT count(*) FROM es_proto_discovery_queue").Scan(&queued); err != nil {
+					t.Fatal("queue status")
+				}
+				if queued != 0 {
+					continue
+				}
+				for _, org := range tenants {
+					assertPrototypeCompletenessInvariant(t, f.pool, org)
+				}
+			}
+			break
 		}
-		if f.research {
-			var queued int
-			if err := reader.QueryRow(drain, "SELECT count(*) FROM es_proto_discovery_queue").Scan(&queued); err != nil {
-				t.Fatal("queue status")
-			}
-			if queued != 0 {
-				continue
-			}
-			for _, org := range tenants {
-				assertPrototypeCompletenessInvariant(t, f.pool, org)
-			}
-		}
-		break
 	}
 	if cell.ID == "C9" {
 		late.LowerNS = append([]int64(nil), observations.lower[64*observationCell.Subs:65*observationCell.Subs]...)
@@ -816,6 +836,9 @@ func TestDisc02Driver(t *testing.T) {
 	// Compare canonical source/outbox, receipts and delivery identities across
 	// A/B. Hashing is separate observer/verification cost, not drain time.
 	drainNS := time.Since(drainStart).Nanoseconds()
+	if comparable {
+		drainNS = comparableDrain.DrainNS
+	}
 	after, err := disc02Snapshot(drain, reader, f.raw)
 	if err != nil || disc02Write(dir, "stats-after.json", after) != nil {
 		t.Fatal("after stats")
@@ -839,6 +862,14 @@ func TestDisc02Driver(t *testing.T) {
 	}
 	verifyNS := time.Since(verifyStart).Nanoseconds()
 	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "append_phase_includes_registration_backfill": cell.ID == "C9", "append_phase_includes_churn": disc02ChurnRate(cell) != 0, "unavailable_metrics": []string{"baseline candidate attempts/conflicts", "prototype exact conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
+	if comparable {
+		delete(result, "idle_cycle_ns")
+		result["measurement_revision"] = "c0-comparable-v1"
+		result["append_commits"] = len(samples)
+		result["terminal_observation_ns"] = comparableDrain.TerminalPollNS
+		result["terminal_oracle_ns"] = comparableDrain.OracleNS
+		result["unavailable_metrics"] = []string{"baseline candidate attempts/conflicts", "prototype exact conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "physical wire round trips"}
+	}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}
