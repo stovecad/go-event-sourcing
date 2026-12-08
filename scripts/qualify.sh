@@ -46,7 +46,23 @@ echo "ES_OSS_ESTEST_PURE_RACE PASS"
 test "${ES105_DISPOSABLE_ONLY:-}" = 1
 test "${ES105_REQUIRE_PG:-}" = 1
 test -n "${PG_URL:-}"
+# Build an actual old public-module consumer independently, offline after
+# verified acquisition, not a copy of the new library's legacy method.
+mkdir "$scratch/legacy-consumer"
+(
+  cd "$scratch/legacy-consumer"
+  go mod init example.invalid/es-legacy-consumer
+  go mod edit -require=github.com/stovecad/go-event-sourcing@v0.3.0
+  cp "$root/go.sum" .
+  printf '%s\n' 'github.com/stovecad/go-event-sourcing v0.3.0 h1:vsTj+CsUQ85+BBwFpXfyIltwJxcb7qjv70zAnoSYY1Y=' 'github.com/stovecad/go-event-sourcing v0.3.0/go.mod h1:Dc4EerMEMgVNhLilvOlP/mvjBjpU9Ib6y/+KemPlRDo=' >> go.sum
+  cp "$root/scripts/bc02-legacy-consumer.go.txt" main.go
+  GOFLAGS= go mod tidy
+  go build -mod=readonly -race -o "$scratch/bc02-legacy" .
+  go version -m "$scratch/bc02-legacy" | grep -F 'github.com/stovecad/go-event-sourcing' | grep -F 'v0.3.0' | grep -F 'h1:vsTj+CsUQ85+BBwFpXfyIltwJxcb7qjv70zAnoSYY1Y='
+)
+export ES_BC02_LEGACY_BIN="$scratch/bc02-legacy"
 go test -mod=readonly -count=1 -race -timeout=18m -v ./... | tee "$scratch/pg-race.log"
+grep -F 'BC02_PINNED_V030_WRITER_READER PASS' "$scratch/pg-race.log"
 # Exact existing optional diagnostics; reject missing, extra or new skipped tests.
 cat > "$scratch/expected-skips" <<'SKIPS'
 TestESGO01n_OptionalLargeExplainAnalyzeBenchmarks
