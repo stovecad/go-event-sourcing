@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $# == 5 ]] || { echo 'usage: run-series.sh PG DRIVER CELL LANE OUT_MOUNT'; exit 1; }
 pg=$1; driver=$2; cell=$3; lane=$4; out=$5
-[[ "$cell" =~ ^(C0|C1|C2|C3a|C3b|C4|C5|C6)$ && "$lane" =~ ^(discovery|kernel)$ ]] || { echo 'NOT_RUN: unsupported cell/lane'; exit 1; }
+[[ "$cell" =~ ^(C0|C1|C2|C3a|C3b|C4|C5|C6|C7|C8)$ && "$lane" =~ ^(discovery|kernel)$ ]] || { echo 'NOT_RUN: unsupported cell/lane'; exit 1; }
 [[ "${ES_DISC02_REVIEW_RECEIPT:-}" =~ ^https://github\.com/stovecad/go-event-sourcing/issues/16#issuecomment-[0-9]+$ ]] || { echo 'independent REVIEW receipt required'; exit 1; }
 [[ "${ES_DISC02_APPROVED_SHA:-}" == "$(git rev-parse HEAD)" && -z "$(git status --porcelain)" ]] || { echo 'exact reviewed clean checkout required'; exit 1; }
 actual_out=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/out"}}{{.Source}}{{end}}{{end}}' "$driver")

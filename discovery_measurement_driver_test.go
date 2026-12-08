@@ -95,8 +95,13 @@ func TestDisc02ManifestAndCaps(t *testing.T) {
 			t.Fatal("serial driver capability drift")
 		}
 	}
-	for _, i := range []int{8, 9, 10, 11, 12} {
-		if disc02Serial(m.Cells[i]) {
+	for _, i := range []int{8, 9} {
+		if !disc02Supported(m.Cells[i]) || disc02Serial(m.Cells[i]) {
+			t.Fatal("concurrent cell capability drift")
+		}
+	}
+	for _, i := range []int{10, 11, 12} {
+		if disc02Supported(m.Cells[i]) {
 			t.Fatal("unimplemented cell incorrectly enabled")
 		}
 	}
@@ -222,7 +227,7 @@ func (f *disc02Fixture) guard(c context.Context, conn *pgx.Conn, path string) er
 	return nil
 }
 
-func disc02New(c context.Context, research bool) (*disc02Fixture, error) {
+func disc02New(c context.Context, research bool, maxConns int32) (*disc02Fixture, error) {
 	if os.Getenv("ES105_DISPOSABLE_ONLY") != "1" || os.Getenv("ES105_REQUIRE_PG") != "1" {
 		return nil, errors.New("disposable consent required")
 	}
@@ -286,7 +291,7 @@ func disc02New(c context.Context, research bool) (*disc02Fixture, error) {
 	}
 	path := f.schema + ", pg_catalog"
 	pc.ConnConfig = f.connection(path)
-	pc.MaxConns = 4
+	pc.MaxConns = maxConns
 	pc.MinConns = 0
 	pc.AfterConnect = func(c context.Context, conn *pgx.Conn) error {
 		return f.guard(c, conn, path)
@@ -379,6 +384,10 @@ type disc02Commit struct {
 }
 
 func disc02Append(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, first, end int, versions *[256]int64, start time.Time) ([]disc02Commit, error) {
+	return disc02AppendFor(c, p, s, cell, first, end, versions, start, disc02Org, -1)
+}
+
+func disc02AppendFor(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, first, end int, versions *[256]int64, start time.Time, org string, fixedStream int) ([]disc02Commit, error) {
 	var samples []disc02Commit
 	for i := first; i < end; {
 		if err := c.Err(); err != nil {
@@ -389,7 +398,10 @@ func disc02Append(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, 
 		}
 		n := min(64, end-i)
 		stream := (i / 64) % len(versions)
-		k := AggregateKey{OrganizationID: disc02Org, AggregateType: "disc02", AggregateID: fmt.Sprintf("stream-%03d", stream)}
+		if fixedStream >= 0 {
+			stream = fixedStream
+		}
+		k := AggregateKey{OrganizationID: org, AggregateType: "disc02", AggregateID: fmt.Sprintf("stream-%03d", stream)}
 		events := make([]Event, n)
 		for j := range events {
 			typ := "Eligible"
@@ -428,7 +440,7 @@ func disc02Append(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, 
 
 const disc02Oracle = `WITH expected AS (
  SELECT s.reactor, e.event_id FROM es_stored_events e JOIN es_outbox o USING(event_id)
- CROSS JOIN unnest($1::text[]) AS s(reactor) WHERE e.org_id=$2 AND e.event_type='Eligible'
+ JOIN unnest($1::text[],$2::text[]) AS s(reactor,org_id) ON e.org_id=s.org_id WHERE e.event_type='Eligible'
 ), actual AS (SELECT reactor, event_id FROM es_reactor_deliveries)
 SELECT (SELECT count(*) FROM expected),(SELECT count(*) FROM actual),
 (SELECT count(*) FROM (SELECT * FROM expected EXCEPT SELECT * FROM actual) a),
@@ -436,9 +448,9 @@ SELECT (SELECT count(*) FROM expected),(SELECT count(*) FROM actual),
 
 type disc02Coverage struct{ Expected, Actual, Missing, Extra int64 }
 
-func disc02Check(c context.Context, reader *pgxpool.Conn, names []string) (disc02Coverage, error) {
+func disc02Check(c context.Context, reader *pgxpool.Conn, names, orgs []string) (disc02Coverage, error) {
 	var v disc02Coverage
-	err := reader.QueryRow(c, disc02Oracle, names, disc02Org).Scan(&v.Expected, &v.Actual, &v.Missing, &v.Extra)
+	err := reader.QueryRow(c, disc02Oracle, names, orgs).Scan(&v.Expected, &v.Actual, &v.Missing, &v.Extra)
 	return v, err
 }
 
@@ -499,7 +511,7 @@ func TestDisc02Driver(t *testing.T) {
 			cell = v
 		}
 	}
-	if !disc02Serial(cell) {
+	if !disc02Supported(cell) {
 		t.Fatal("NOT_RUN: unsupported cell in current driver slice")
 	}
 	if *disc02Variant != "baseline" && *disc02Variant != "prototype" || *disc02Lane != "discovery" && *disc02Lane != "kernel" {
@@ -515,7 +527,7 @@ func TestDisc02Driver(t *testing.T) {
 	start := time.Now()
 	work, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	f, err := disc02New(work, *disc02Variant == "prototype")
+	f, err := disc02New(work, *disc02Variant == "prototype", int32(max(4, cell.Writers+cell.Workers+1)))
 	if f != nil {
 		t.Cleanup(func() {
 			if err := f.cleanup(); err != nil {
@@ -541,11 +553,11 @@ func TestDisc02Driver(t *testing.T) {
 			t.Fatal("registry")
 		}
 	}
-	names := disc02Names(cell.Subs)
+	names, orgs, tenants := disc02Subscriptions(cell)
 	pf := protoFixture{pool: f.pool, schema: f.schema, rawSchema: f.raw, marker: f.marker}
 	if f.research {
-		for _, name := range names {
-			if _, err := protoRegisterSubscription(work, f.pool, disc02Org, name, []string{"Eligible"}); err != nil {
+		for i, name := range names {
+			if _, err := protoRegisterSubscription(work, f.pool, orgs[i], name, []string{"Eligible"}); err != nil {
 				t.Fatal("registration")
 			}
 		}
@@ -554,12 +566,21 @@ func TestDisc02Driver(t *testing.T) {
 		}
 	}
 	var versions [256]int64
-	if _, err := disc02Append(work, f.pool, s, cell, 0, cell.History, &versions, start); err != nil {
+	appendPhase := func(c context.Context, history bool) ([]disc02Commit, error) {
+		if cell.Tenants > 1 {
+			return disc02AppendPlan(c, f.pool, s, cell, history, start)
+		}
+		if history {
+			return disc02Append(c, f.pool, s, cell, 0, cell.History, &versions, start)
+		}
+		return disc02Append(c, f.pool, s, cell, cell.History, cell.History+cell.Live, &versions, start)
+	}
+	if _, err := appendPhase(work, true); err != nil {
 		t.Fatal("history setup incomplete")
 	}
 	// Same accelerated precovered history on both variants; never use this
 	// SQL for the measured live pairs. No direct insertion of source events.
-	if _, err := f.pool.Exec(work, "INSERT INTO es_reactor_deliveries(reactor, event_id, status, attempts) SELECT n, e.event_id,'delivered',1 FROM es_stored_events e JOIN es_outbox o USING(event_id) CROSS JOIN unnest($1::text[]) n WHERE e.org_id=$2 AND e.event_type='Eligible'", names, disc02Org); err != nil {
+	if _, err := f.pool.Exec(work, "INSERT INTO es_reactor_deliveries(reactor, event_id, status, attempts) SELECT n, e.event_id,'delivered',1 FROM es_stored_events e JOIN es_outbox o USING(event_id) JOIN unnest($1::text[],$2::text[]) AS s(n,org_id) ON e.org_id=s.org_id WHERE e.event_type='Eligible'", names, orgs); err != nil {
 		t.Fatal("precovered history")
 	}
 	if f.research && pf.installCaptureTrigger(work) != nil {
@@ -570,53 +591,60 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("independent observer")
 	}
 	defer reader.Release()
-	v, err := disc02Check(work, reader, names)
+	v, err := disc02Check(work, reader, names, orgs)
 	if err != nil || v.Missing != 0 || v.Extra != 0 {
 		t.Fatal("setup eligibility oracle")
 	}
 	if f.research {
-		assertPrototypeCompletenessInvariant(t, f.pool, disc02Org)
+		for _, org := range tenants {
+			assertPrototypeCompletenessInvariant(t, f.pool, org)
+		}
 	}
 	reactors := make([]Reactor, len(names))
 	for i, name := range names {
-		reactors[i] = Reactor{Name: name, OrganizationID: disc02Org, EventTypes: []string{"Eligible"}, Store: s, Handle: func(context.Context, EventEnvelope) error { return nil }, DisableHistoricalSeeding: f.research}
+		reactors[i] = Reactor{Name: name, OrganizationID: orgs[i], EventTypes: []string{"Eligible"}, Store: s, Handle: func(context.Context, EventEnvelope) error { return nil }, DisableHistoricalSeeding: f.research}
 	}
+	cycle := 0
 	step := func(c context.Context) (int, int, error) {
+		defer func() { cycle++ }()
 		scanned, inserted := 0, 0
 		if f.research {
-			rep, err := protoDiscoverOneStep(c, f.pool, disc02Org, protoFanOutBudget{MaxSubscriptions: 64, MaxDeliveries: 64, TxTimeout: 5 * time.Second})
+			sc, ins, err := disc02Tasks(c, cell.Workers, len(tenants), cycle, func(one context.Context, i int) (int, int, error) {
+				rep, err := protoDiscoverOneStep(one, f.pool, tenants[i], protoFanOutBudget{MaxSubscriptions: 64, MaxDeliveries: 64, TxTimeout: 5 * time.Second})
+				return rep.ScannedSubs, rep.InsertedDeliveries, err
+			})
 			if err != nil {
 				return 0, 0, err
 			}
-			scanned, inserted = rep.ScannedSubs, rep.InsertedDeliveries
+			scanned, inserted = sc, ins
 		}
-		for _, r := range reactors {
-			if *disc02Lane == "kernel" {
-				rep, err := r.TickOnce(c, f.pool)
+		if *disc02Lane == "kernel" || !f.research {
+			sc, ins, err := disc02Tasks(c, cell.Workers, len(reactors), cycle, func(one context.Context, i int) (int, int, error) {
+				r := reactors[i]
+				if *disc02Lane == "kernel" {
+					rep, err := r.TickOnce(one, f.pool)
+					return rep.Seed.Scanned, rep.Seed.Inserted, err
+				}
+				tx, err := f.pool.Begin(one)
 				if err != nil {
 					return 0, 0, err
 				}
-				scanned += rep.Seed.Scanned
-				inserted += rep.Seed.Inserted
-			} else if !f.research {
-				tx, err := f.pool.Begin(c)
-				if err != nil {
-					return 0, 0, err
-				}
-				rep, err := seedReactorDeliveriesWithinTx(c, tx, r)
+				defer rollbackOwnedTx(one, tx)
+				rep, err := seedReactorDeliveriesWithinTx(one, tx, r)
 				if err == nil {
-					err = tx.Commit(c)
+					err = tx.Commit(one)
 				}
-				_ = tx.Rollback(c)
-				if err != nil {
-					return 0, 0, err
-				}
-				scanned += rep.Scanned
-				inserted += rep.Inserted
+				return rep.Scanned, rep.Inserted, err
+			})
+			if err != nil {
+				return 0, 0, err
 			}
+			scanned += sc
+			inserted += ins
 		}
 		return scanned, inserted, nil
 	}
+
 	// One observed idle scheduling cycle, not an assertion of full-pass cost.
 	idle := time.Now()
 	_, _, err = step(work)
@@ -633,7 +661,7 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("before stats")
 	}
 	appendStart := time.Now()
-	samples, err := disc02Append(work, f.pool, s, cell, cell.History, cell.History+cell.Live, &versions, start)
+	samples, err := appendPhase(work, false)
 	if err != nil {
 		t.Fatal("live append incomplete")
 	}
@@ -656,9 +684,7 @@ func TestDisc02Driver(t *testing.T) {
 		if drain.Err() != nil || disc02DiskCaps() != nil {
 			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
 		}
-		one, end := context.WithTimeout(drain, 5*time.Second)
-		sc, ins, err := step(one)
-		end()
+		sc, ins, err := step(drain)
 		if err != nil {
 			t.Fatal("discovery/claim step failed")
 		}
@@ -666,7 +692,7 @@ func TestDisc02Driver(t *testing.T) {
 		inserted += int64(ins)
 		cycles++
 		observe := time.Now()
-		v, err = disc02Check(drain, reader, names)
+		v, err = disc02Check(drain, reader, names, orgs)
 		if err == nil {
 			err = observations.poll(drain, reader, historyHigh, start)
 		}
@@ -694,7 +720,9 @@ func TestDisc02Driver(t *testing.T) {
 			if queued != 0 {
 				continue
 			}
-			assertPrototypeCompletenessInvariant(t, f.pool, disc02Org)
+			for _, org := range tenants {
+				assertPrototypeCompletenessInvariant(t, f.pool, org)
+			}
 		}
 		break
 	}
@@ -723,7 +751,7 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("canonical pair digest")
 	}
 	verifyNS := time.Since(verifyStart).Nanoseconds()
-	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"candidate attempts/conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
+	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"candidate attempts/conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}

@@ -5,21 +5,25 @@ e9072a5d3a799c355de1d9be16598c84127d8f93 and exact prototype source blob
 ce22ae6b3b4540e58eb951470ec55a880ba34d20 from a6ee226f. The accepted
 algorithm files are unmodified. This branch must not merge.
 
-This first driver supports serial C0–C6 (including C3a/b), discovery-only
+The driver supports serial C0–C6 (including C3a/b) and phased multitenant
+C7/C8, discovery-only
 and kernel lanes, actual Store append/receipt/outbox, fixed 256-byte
 synthetic payload, deterministic 256 streams, precovered history using
 identical bounded fixture SQL, native seeding vs capture/discovery,
 real TickOnce for kernel, independent EXCEPT oracle and streaming paired
 canonical source/receipt/delivery hashes, distinct append,
 idle-cycle, drain and observer times, raw append commit samples.
-Unsupported C7/C8 multi-tenant/concurrent, C9 registration/late commit/
+C7/C8 share exact source identities: 80% hot tenant, round-robin cold
+batches, disjoint stream writer assignments and rotating concurrent worker
+cycles. Writers join before drain; continuous overlapping load is separate.
+Unsupported C9 registration/late commit/
 backfill, C10 churn, representative EXPLAIN, candidate attempt/conflict
 counters, PG RSS and continuous lock sampling remain **NOT_RUN / NOT_IMPLEMENTED**.
 The serial slice now records raw PostgreSQL WAL/database/table/lock/activity
 snapshots (cumulative stats can lag), Go CPU/peak RSS/allocations and
 bounded per-live-pair discovery latency intervals with sample counts.
 The added observer work is included in observer time; high-water filtering
-is serial-only, never valid for the late-commit case. These additions are
+requires writers to join before drain, never valid for the late-commit case. These additions are
 unqualified until exact-head review and real execution; no
 general protocol qualification or performance comparison is claimed.
 Idle result is one scheduler cycle, not a full idle pass. The serial

@@ -61,6 +61,7 @@ type disc02Observations struct {
 	names               map[string]int
 	committed           []int64
 	first, lower        []int64
+	eventTenant         []int
 	lastPollStart       int64
 	polls               int
 }
@@ -74,6 +75,15 @@ func newDisc02Observations(cell disc02Cell, names []string, commits []disc02Comm
 	for i, name := range names {
 		o.names[name] = i
 	}
+	o.eventTenant = make([]int, cell.Live)
+	if cell.Tenants > 1 {
+		_, live := disc02TenantPlan(cell)
+		for _, b := range live {
+			for i := b.first; i < b.first+b.count; i++ {
+				o.eventTenant[i-cell.History] = b.tenant
+			}
+		}
+	}
 	for _, sample := range commits {
 		for i := sample.First; i < sample.First+sample.Count; i++ {
 			o.committed[i-cell.History] = sample.CompletedNS
@@ -82,7 +92,7 @@ func newDisc02Observations(cell disc02Cell, names []string, commits []disc02Comm
 	return o
 }
 
-// Only the serial, append-then-drain lane uses this high-water filter. It must
+// Only append-then-drain lanes use this high-water filter. It must
 // not be reused for concurrent late commits. Observe durable pair existence,
 // not handler completion or the exact instant of insertion. Read at most the
 // bounded live pair set; use the previous poll start as a conservative lower
@@ -111,7 +121,10 @@ func (o *disc02Observations) poll(c context.Context, reader *pgxpool.Conn, high 
 		if !ok || event < o.history || event >= o.history+o.live || n > len(o.first) {
 			return errors.New("unexpected live pair")
 		}
-		index := (event-o.history)*o.subs + sub
+		if o.eventTenant[event-o.history] != sub/o.subs {
+			return errors.New("cross-tenant pair")
+		}
+		index := (event-o.history)*o.subs + sub%o.subs
 		if o.first[index] == 0 {
 			newPairs = append(newPairs, index)
 		}
@@ -165,7 +178,7 @@ func (o *disc02Observations) summary(cell disc02Cell) (map[string]any, error) {
 	}
 	return map[string]any{
 		"polls": o.polls, "upper_bounds": disc02Distribution(upper),
-		"lower_bounds": disc02Distribution(lower), "method": "serial post-commit polling; interval bounds, not exact insertion times",
+		"lower_bounds": disc02Distribution(lower), "method": "post-commit polling after writers join; interval bounds, not exact insertion times",
 	}, nil
 }
 
