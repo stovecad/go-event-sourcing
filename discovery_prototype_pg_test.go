@@ -87,6 +87,27 @@ func protoIsLoopbackHost(host string) bool {
 
 func newProtoFixture(t *testing.T) *protoFixture {
 	t.Helper()
+	f, err := newProtoFixtureWithSetupCommit(t, nil)
+	if err != nil {
+		t.Fatalf("setup proto fixture: %v", err)
+	}
+	return f
+}
+
+type protoCommitFunc func(context.Context, pgx.Tx) error
+
+func protoCommit(c context.Context, tx pgx.Tx, commit protoCommitFunc) error {
+	if commit == nil {
+		commit = func(c context.Context, tx pgx.Tx) error { return tx.Commit(c) }
+	}
+	if err := commit(c, tx); err != nil {
+		return fmt.Errorf("%w: %v", ErrDiscoveryCommitUnknown, err)
+	}
+	return nil
+}
+
+func newProtoFixtureWithSetupCommit(t *testing.T, commit protoCommitFunc) (*protoFixture, error) {
+	t.Helper()
 	dsn := os.Getenv("PG_URL")
 	if dsn == "" {
 		if os.Getenv("ES105_REQUIRE_PG") == "1" {
@@ -157,13 +178,10 @@ func newProtoFixture(t *testing.T) *protoFixture {
 			t.Errorf("proto fixture teardown failed: %v", err)
 		}
 	})
-	if err := f.setup(setupCtx); err != nil {
-		t.Fatalf("setup proto fixture: %v", err)
-	}
-	return f
+	return f, f.setup(setupCtx, commit)
 }
 
-func (f *protoFixture) setup(ctx context.Context) error {
+func (f *protoFixture) setup(ctx context.Context, commit protoCommitFunc) error {
 	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -207,7 +225,7 @@ func (f *protoFixture) setup(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, f.prototypeDDL()); err != nil {
 		return fmt.Errorf("apply prototype DDL: %w", err)
 	}
-	return tx.Commit(ctx)
+	return protoCommit(ctx, tx, commit)
 }
 
 func (f *protoFixture) prototypeDDL() string {
@@ -394,6 +412,7 @@ func protoNormalizeEventTypes(types []string) ([]string, error) {
 type protoRegisterHooks struct {
 	AfterBegin   func(context.Context, pgx.Tx) error
 	AfterCeiling func(context.Context, pgx.Tx, int64) error
+	CommitFunc   protoCommitFunc
 }
 
 func protoRegisterSubscription(ctx context.Context, pool *pgxpool.Pool, orgID, reactor string, eventTypes []string) (protoSubscription, error) {
@@ -436,7 +455,7 @@ func protoRegisterWithHooks(ctx context.Context, pool *pgxpool.Pool, orgID, reac
 		if normErr != nil || !slices.Equal(existingNorm, normalized) {
 			return protoSubscription{}, ErrSubscriptionConflict
 		}
-		if err := tx.Commit(txCtx); err != nil {
+		if err := protoCommit(txCtx, tx, hooks.CommitFunc); err != nil {
 			return protoSubscription{}, err
 		}
 		return existing, nil
@@ -472,7 +491,7 @@ func protoRegisterWithHooks(ctx context.Context, pool *pgxpool.Pool, orgID, reac
 	if _, err := tx.Exec(txCtx, `UPDATE es_proto_tenant_barriers SET next_sub_ordinal = next_sub_ordinal + 1, updated_at = clock_timestamp() WHERE org_id = $1`, orgID); err != nil {
 		return protoSubscription{}, err
 	}
-	if err := tx.Commit(txCtx); err != nil {
+	if err := protoCommit(txCtx, tx, hooks.CommitFunc); err != nil {
 		return protoSubscription{}, err
 	}
 	return sub, nil
@@ -680,6 +699,7 @@ type protoBackfillBudget struct {
 	MaxScanRows   int
 	MaxDeliveries int
 	TxTimeout     time.Duration
+	CommitFunc    protoCommitFunc
 }
 
 func (b protoBackfillBudget) valid() bool {
@@ -720,8 +740,8 @@ func protoBackfillStep(ctx context.Context, pool *pgxpool.Pool, orgID, reactor s
 	var rep protoBackfillReport
 	if end == 0 || cursor >= end {
 		rep.Completed = true
-		if err := tx.Commit(txCtx); err != nil {
-			return protoBackfillReport{}, fmt.Errorf("%w: %v", ErrDiscoveryCommitUnknown, err)
+		if err := protoCommit(txCtx, tx, budget.CommitFunc); err != nil {
+			return protoBackfillReport{}, err
 		}
 		return rep, nil
 	}
@@ -792,8 +812,8 @@ func protoBackfillStep(ctx context.Context, pool *pgxpool.Pool, orgID, reactor s
 		rep.RemainingSpan = end - lastID
 	}
 
-	if err := tx.Commit(txCtx); err != nil {
-		return protoBackfillReport{}, fmt.Errorf("%w: %v", ErrDiscoveryCommitUnknown, err)
+	if err := protoCommit(txCtx, tx, budget.CommitFunc); err != nil {
+		return protoBackfillReport{}, err
 	}
 	return rep, nil
 }
@@ -1918,4 +1938,162 @@ func TestProto_14_MixedTenantTypeAndOutboxEligibility(t *testing.T) {
 	}
 	assertPrototypeCompletenessInvariant(t, pool, "org_A")
 	assertPrototypeCompletenessInvariant(t, pool, "org_B")
+}
+
+// Independent backend verification after a physical COMMIT whose response was
+ // deliberately lost. Never infer success from the returned report.
+func protoReadOtherBackend(t *testing.T, c context.Context, pool *pgxpool.Pool, commitPID uint32, check func(*pgxpool.Conn)) {
+	t.Helper()
+	a, err := pool.Acquire(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Release()
+	if a.Conn().PgConn().PID() != commitPID {
+		check(a)
+		return
+	}
+	b, err := pool.Acquire(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	if b.Conn().PgConn().PID() == commitPID {
+		t.Fatal("verification backend not independent")
+	}
+	check(b)
+}
+
+func TestProto_15_RegistrationAndBackfillLostAck(t *testing.T) {
+	c, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	f := newProtoFixture(t)
+	pool := f.pool
+	if err := f.dropCaptureTrigger(c); err != nil {
+		t.Fatal(err)
+	}
+	events := protoAppend(t, pool, fixtureKey("lost-ack-history"), 0, "lost-ack-history", invite("reader"), invite("teacher"))
+	if err := f.installCaptureTrigger(c); err != nil {
+		t.Fatal(err)
+	}
+	var commitPID uint32
+	commits := 0
+	lost := func(c context.Context, tx pgx.Tx) error {
+		commitPID = tx.Conn().PgConn().PID()
+		if err := tx.Commit(c); err != nil {
+			return err
+		}
+		commits++
+		return errors.New("synthetic post-COMMIT lost response")
+	}
+	const org, name = "org_A", "lost-ack-sub"
+	types := []string{"MembershipInvited"}
+	// A failed pre-COMMIT registration may not leave an ordinal or row.
+	rolled, err := protoRegisterWithHooks(c, pool, org, name, types, protoRegisterHooks{
+		CommitFunc: func(context.Context, pgx.Tx) error { return errors.New("injected pre-commit failure") },
+	})
+	if !errors.Is(err, ErrDiscoveryCommitUnknown) || rolled.Ordinal != 0 || rolled.EventTypes != nil {
+		t.Fatalf("registration rollback leaked report: %+v err=%v", rolled, err)
+	}
+	if protoCount(t, pool, "SELECT count(*) FROM es_proto_subscriptions") != 0 ||
+		protoCount(t, pool, "SELECT count(*) FROM es_proto_tenant_barriers") != 0 {
+		t.Fatal("registration rollback left durable state")
+	}
+	lostSub, err := protoRegisterWithHooks(c, pool, org, name, types, protoRegisterHooks{CommitFunc: lost})
+	if !errors.Is(err, ErrDiscoveryCommitUnknown) || commits != 1 || lostSub.Ordinal != 0 || lostSub.EventTypes != nil {
+		t.Fatalf("registration lost ACK not exercised: %+v err=%v", lostSub, err)
+	}
+	protoReadOtherBackend(t, c, pool, commitPID, func(conn *pgxpool.Conn) {
+		var ordinal, cursor, end, next int64
+		if err := conn.QueryRow(c, "SELECT s.subscription_ordinal,s.backfill_cursor,s.backfill_end,b.next_sub_ordinal FROM es_proto_subscriptions s JOIN es_proto_tenant_barriers b USING(org_id) WHERE s.org_id=$1 AND s.reactor=$2", org, name).
+			Scan(&ordinal, &cursor, &end, &next); err != nil || ordinal != 1 || cursor != 0 || end != events[1].EventID || next != 2 {
+			t.Fatalf("durable registration: %d/%d/%d/%d err=%v", ordinal, cursor, end, next, err)
+		}
+	})
+	retry, err := protoRegisterSubscription(c, pool, org, name, types)
+	if err != nil || retry.Ordinal != 1 || retry.BackfillEnd != events[1].EventID {
+		t.Fatalf("registration retry changed immutable identity: %+v err=%v", retry, err)
+	}
+	if _, err := protoRegisterSubscription(c, pool, org, name, []string{"MembershipActivated"}); !errors.Is(err, ErrSubscriptionConflict) {
+		t.Fatalf("conflicting retry: %v", err)
+	}
+	budget := protoBackfillBudget{MaxScanRows: 1, MaxDeliveries: 1, TxTimeout: 5 * time.Second}
+	budget.CommitFunc = func(context.Context, pgx.Tx) error { return errors.New("injected pre-commit failure") }
+	bf, err := protoBackfillStep(c, pool, org, name, budget)
+	if !errors.Is(err, ErrDiscoveryCommitUnknown) || bf != (protoBackfillReport{}) ||
+		protoCount(t, pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1", name) != 0 {
+		t.Fatalf("backfill rollback: %+v err=%v", bf, err)
+	}
+	var start int64
+	if err := pool.QueryRow(c, "SELECT backfill_cursor FROM es_proto_subscriptions WHERE org_id=$1 AND reactor=$2", org, name).Scan(&start); err != nil || start != 0 {
+		t.Fatalf("rolled back backfill cursor: %d err=%v", start, err)
+	}
+	budget.CommitFunc = lost
+	for i, event := range events {
+		rep, err := protoBackfillStep(c, pool, org, name, budget)
+		if !errors.Is(err, ErrDiscoveryCommitUnknown) || rep != (protoBackfillReport{}) || commits != i+2 {
+			t.Fatalf("backfill lost ACK %d: %+v err=%v", i, rep, err)
+		}
+		protoReadOtherBackend(t, c, pool, commitPID, func(conn *pgxpool.Conn) {
+			var cursor, end int64
+			var count, exact int
+			if err := conn.QueryRow(c, "SELECT backfill_cursor,backfill_end,(SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$2),(SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$2 AND event_id=$3) FROM es_proto_subscriptions WHERE org_id=$1 AND reactor=$2", org, name, event.EventID).
+				Scan(&cursor, &end, &count, &exact); err != nil || count != i+1 || exact != 1 {
+				t.Fatalf("durable backfill %d: %d/%d count=%d exact=%d err=%v", i, cursor, end, count, exact, err)
+			}
+			if i == 0 && (cursor != event.EventID || end != events[1].EventID) ||
+				i == 1 && (cursor != 0 || end != 0) {
+				t.Fatalf("backfill cursor/ceiling mismatch %d/%d", cursor, end)
+			}
+		})
+		assertPrototypeCompletenessInvariant(t, pool, org)
+	}
+	budget.CommitFunc = nil
+	bf, err = protoBackfillStep(c, pool, org, name, budget)
+	if err != nil || !bf.Completed || bf.InsertedDeliveries != 0 ||
+		protoCount(t, pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1", name) != 2 {
+		t.Fatalf("backfill retry duplicated progress: %+v err=%v", bf, err)
+	}
+	t.Log("ES_DISC_01_REGISTRATION_BACKFILL_LOST_ACK PASS")
+}
+
+func TestProto_16_SetupLostAckAndOwnershipCleanup(t *testing.T) {
+	c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var commitPID uint32
+	committed := false
+	f, err := newProtoFixtureWithSetupCommit(t, func(c context.Context, tx pgx.Tx) error {
+		commitPID = tx.Conn().PgConn().PID()
+		if err := tx.Commit(c); err != nil {
+			return err
+		}
+		committed = true
+		return errors.New("synthetic setup lost ACK")
+	})
+	if !committed || !errors.Is(err, ErrDiscoveryCommitUnknown) {
+		t.Fatalf("setup lost ACK not exercised: %v", err)
+	}
+	protoReadOtherBackend(t, c, f.pool, commitPID, func(conn *pgxpool.Conn) {
+		var marker string
+		if err := conn.QueryRow(c, "SELECT obj_description(oid,'pg_namespace') FROM pg_namespace WHERE nspname=$1", f.rawSchema).Scan(&marker); err != nil || marker != f.marker {
+			t.Fatalf("committed ownership marker mismatch: %v", err)
+		}
+	})
+	original := f.marker
+	f.marker = "not-the-owner-marker"
+	err = f.teardown(c)
+	f.marker = original
+	if err == nil {
+		t.Fatal("cleanup accepted wrong owner marker")
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM pg_namespace WHERE nspname=$1", f.rawSchema) != 1 {
+		t.Fatal("mismatched cleanup removed schema")
+	}
+	if err := f.teardown(c); err != nil {
+		t.Fatal(err)
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM pg_namespace WHERE nspname=$1", f.rawSchema) != 0 {
+		t.Fatal("owned schema survived teardown")
+	}
+	t.Log("ES_DISC_01_SETUP_LOST_ACK_CLEANUP PASS")
 }
