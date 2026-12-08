@@ -12,6 +12,8 @@ import (
 // the caller-owned pgx.Tx. ExpectedVersion CAS is serialized by row lock.
 // The caller MUST insert its receipt and any PLT authorization fence in the
 // SAME transaction before COMMIT. On error the caller MUST ROLLBACK.
+// A nil Registry with otherwise valid arguments returns ErrUnsupportedSchema
+// before SQL, preserving the existing Registry.Validate error identity.
 func (s Store) AppendWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, expected ExpectedVersion, meta EventMetadata, events []Event) ([]EventEnvelope, error) {
 	if tx == nil || key.OrganizationID == "" || key.AggregateType == "" || key.AggregateID == "" || int64(expected) < 0 || meta.CommitID == "" || meta.CommandID == "" || meta.ActorID == "" || len(events) == 0 {
 		return nil, ErrInvalidEvent
