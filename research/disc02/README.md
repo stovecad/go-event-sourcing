@@ -109,3 +109,6 @@ Retain preflight, exact SHA, manifest, append samples, run/cleanup
 receipts, raw logs. Before actual runs the remaining artifact/metric
 coverage and driver safety must be independently reviewed. No performance
 results until approved execution and paired oracle/evidence validation.
+
+### Dispatch 13 additions (unqualified research only)
+C7/C8 use fixed per-tenant batches (80% hot), independent workers, and paired tenant/subscriber identity. C9 uses transaction barriers, native registration/backfill and explicit late-COMMIT evidence. Concurrent and late cells observe explicit logical commit IDs; serial-only high water is not reused. C10a/b offer 64-event batches at 25/s for 300s or 100/s for 100s, with concurrent native worker, post-commit independent observation, conservative sampled backlog caps, and censored evidence on failure. C10 requires separately accepted C0-C9 and ES_DISC02_CHURN_ACCEPTED=1; this flag is operator attestation, not review by itself. Trial deadline 550/350s, batch 60min. Do not compare censored windows as complete. No execution approved by this code. Existing C0 approval is for 07091384 only. Exact conflicts not exposed, separate EXPLAIN ANALYZE, continuous lock samples and full idle pass remain unimplemented. All added cells require independent exact-head qualification.

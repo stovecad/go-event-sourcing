@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"sort"
 	"syscall"
@@ -62,6 +63,8 @@ type disc02Observations struct {
 	committed           []int64
 	first, lower        []int64
 	eventTenant         []int
+	logicalIDs          []string
+	serial              bool
 	lastPollStart       int64
 	polls               int
 }
@@ -84,17 +87,22 @@ func newDisc02Observations(cell disc02Cell, names []string, commits []disc02Comm
 			}
 		}
 	}
-	for _, sample := range commits {
-		for i := sample.First; i < sample.First+sample.Count; i++ {
-			o.committed[i-cell.History] = sample.CompletedNS
-		}
-	}
+	o.serial = disc02Serial(cell)
+	o.addCommits(commits)
 	return o
 }
 
-// Only append-then-drain lanes use this high-water filter. It must
-// not advance past an uncommitted lower ID. C9 uses the immutable pre-live
-// history high-water, established before any live transaction. Observe durable pair existence,
+func (o *disc02Observations) addCommits(commits []disc02Commit) {
+	for _, sample := range commits {
+		o.logicalIDs = append(o.logicalIDs, fmt.Sprintf("disc02-%d", sample.First))
+		for i := sample.First; i < sample.First+sample.Count; i++ {
+			o.committed[i-o.history] = sample.CompletedNS
+		}
+	}
+}
+
+// Only serial cells use the high-water filter. Concurrent, late-commit and
+// churn cells use explicit logical commit identities. Observe durable pair existence,
 // not handler completion or the exact instant of insertion. Read at most the
 // bounded live pair set; use the previous poll start as a conservative lower
 // bound and current full query completion as an upper bound.
@@ -102,9 +110,17 @@ func (o *disc02Observations) poll(c context.Context, reader *pgxpool.Conn, high 
 	began := time.Since(start).Nanoseconds()
 	one, cancel := context.WithTimeout(c, 5*time.Second)
 	defer cancel()
-	rows, err := reader.Query(one, `SELECT (e.payload->>'event')::int,d.reactor
+	query := `SELECT (e.payload->>'event')::int,d.reactor
  FROM es_reactor_deliveries d JOIN es_stored_events e USING(event_id)
- WHERE e.event_id>$1 LIMIT $2`, high, len(o.first)+1)
+ WHERE e.commit_id=ANY($1::text[]) LIMIT $2`
+	var filter any = o.logicalIDs
+	if o.serial {
+		query = `SELECT (e.payload->>'event')::int,d.reactor
+ FROM es_reactor_deliveries d JOIN es_stored_events e USING(event_id)
+ WHERE e.event_id>$1 LIMIT $2`
+		filter = high
+	}
+	rows, err := reader.Query(one, query, filter, len(o.first)+1)
 	if err != nil {
 		return err
 	}
@@ -179,7 +195,7 @@ func (o *disc02Observations) summary(cell disc02Cell) (map[string]any, error) {
 	}
 	return map[string]any{
 		"polls": o.polls, "upper_bounds": disc02Distribution(upper),
-		"lower_bounds": disc02Distribution(lower), "method": "post-commit polling after writers join; interval bounds, not exact insertion times",
+		"lower_bounds": disc02Distribution(lower), "method": "independent post-commit polling; conservative interval bounds, not exact insertion times",
 	}, nil
 }
 

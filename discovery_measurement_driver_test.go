@@ -104,8 +104,8 @@ func TestDisc02ManifestAndCaps(t *testing.T) {
 		t.Fatal("C9 driver capability drift")
 	}
 	for _, i := range []int{11, 12} {
-		if disc02Supported(m.Cells[i]) {
-			t.Fatal("unimplemented cell incorrectly enabled")
+		if !disc02Supported(m.Cells[i]) || disc02ChurnRate(m.Cells[i]) == 0 {
+			t.Fatal("churn cell capability drift")
 		}
 	}
 }
@@ -690,7 +690,18 @@ func TestDisc02Driver(t *testing.T) {
 	var samples []disc02Commit
 	var late disc02LateProof
 	var backfill map[string]any
-	if cell.ID == "C9" {
+	var churnObs *disc02Observations
+	var churnReport map[string]any
+	if disc02ChurnRate(cell) != 0 {
+		if os.Getenv("ES_DISC02_CHURN_ACCEPTED") != "1" {
+			t.Fatal("NOT_RUN: explicit C0-C9 acceptance required")
+		}
+		cancel()
+		samples, churnObs, churnReport, err = disc02Churn(cell, names, orgs, f, reader, s, &versions, start, step)
+		if disc02Write(dir, "churn.json", churnReport) != nil || disc02Write(dir, "churn-append.json", samples) != nil {
+			t.Fatal("churn evidence artifact")
+		}
+	} else if cell.ID == "C9" {
 		samples, late, err = disc02C9(work, f, reader, s, cell, &versions, start, step, func(c context.Context) error {
 			registered := time.Now()
 			name := disc02Names(2)[1]
@@ -730,19 +741,22 @@ func TestDisc02Driver(t *testing.T) {
 	if disc02Write(dir, "append.json", samples) != nil {
 		t.Fatal("append samples")
 	}
-	var src, box int64
-	if err := reader.QueryRow(work, "SELECT (SELECT count(*) FROM es_stored_events),(SELECT count(*) FROM es_outbox)").Scan(&src, &box); err != nil || src != int64(cell.History+cell.Live) || box != src {
-		t.Fatal("source/outbox cardinality")
-	}
 	cancel()
 	drain, cancelDrain := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancelDrain()
+	var src, box int64
+	if err := reader.QueryRow(drain, "SELECT (SELECT count(*) FROM es_stored_events),(SELECT count(*) FROM es_outbox)").Scan(&src, &box); err != nil || src != int64(cell.History+cell.Live) || box != src {
+		t.Fatal("source/outbox cardinality")
+	}
 	drainStart := time.Now()
 	var scanned, inserted, cycles int64
 	var observerNS int64
 	observationCell := cell
 	observationCell.Subs = len(names) / cell.Tenants
-	observations := newDisc02Observations(observationCell, names, samples)
+	observations := churnObs
+	if observations == nil {
+		observations = newDisc02Observations(observationCell, names, samples)
+	}
 	for {
 		if drain.Err() != nil || disc02DiskCaps() != nil {
 			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
@@ -824,7 +838,7 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("canonical pair digest")
 	}
 	verifyNS := time.Since(verifyStart).Nanoseconds()
-	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "append_phase_includes_registration_backfill": cell.ID == "C9", "unavailable_metrics": []string{"baseline candidate attempts/conflicts", "prototype exact conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
+	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "append_phase_includes_registration_backfill": cell.ID == "C9", "append_phase_includes_churn": disc02ChurnRate(cell) != 0, "unavailable_metrics": []string{"baseline candidate attempts/conflicts", "prototype exact conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}
