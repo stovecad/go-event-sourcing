@@ -127,6 +127,19 @@ func TestESREL01_RepresentativeBoundedPlans(t *testing.T) {
 	defer cancel()
 	const count = 10000
 	seedDeliveredHistory(t, pool, "rel01-plan", "rel01-plan", count)
+	// Foreign high IDs make the tenant-specific ceiling lookup meaningful.
+	// No outbox is needed for these source-only fixture rows.
+	if _, err := pool.Exec(c, "INSERT INTO es_stream_heads(org_id,aggregate_type,aggregate_id,head_version) VALUES('org_B','OrganizationMembership','rel01-plan-foreign',20000)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(c, "INSERT INTO es_stored_events(org_id,aggregate_type,aggregate_id,stream_version,event_type,event_schema_version,payload,commit_id,event_ordinal,command_id,actor_id) "+
+		"SELECT 'org_B','OrganizationMembership','rel01-plan-foreign',n,'MembershipInvited',1,'{}'::jsonb,'rel01-plan-foreign',n,'rel01-plan-foreign','admin_B' FROM generate_series(1,20000) n"); err != nil {
+		t.Fatal(err)
+	}
+	var ceiling int64
+	if err := pool.QueryRow(c, reactorSeedCeilingQuery, "org_A").Scan(&ceiling); err != nil || ceiling != count {
+		t.Fatalf("tenant ceiling=%d err=%v", ceiling, err)
+	}
 	for _, table := range []string{"es_stored_events", "es_reactor_deliveries"} {
 		if _, err := pool.Exec(c, "ANALYZE "+table); err != nil {
 			t.Fatal(err)
@@ -163,7 +176,7 @@ func TestESREL01_RepresentativeBoundedPlans(t *testing.T) {
 				t.Fatalf("nonindexed source: %s", raw)
 			}
 			if query == "rel01_h('org_A')" {
-				if source.ActualRows*source.ActualLoops != 1 {
+				if source.ActualRows*source.ActualLoops != 1 || source.IndexName != "es_reactor_seed_scan_idx" {
 					t.Fatalf("ceiling scan not one row: %s", raw)
 				}
 			} else {
