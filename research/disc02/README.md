@@ -16,14 +16,20 @@ idle-cycle, drain and observer times, raw append commit samples.
 C7/C8 share exact source identities: 80% hot tenant, round-robin cold
 batches, disjoint stream writer assignments and rotating concurrent worker
 cycles. Writers join before drain; continuous overlapping load is separate.
-Unsupported C9 registration/late commit/
-backfill, C10 churn, representative EXPLAIN, candidate attempt/conflict
+C9 now uses an actual writer barrier after the first 64 live events,
+registration of a second subscriber, independent exact historical backfill
+coverage, and a low-ID transaction held while 64 higher IDs commit and
+one native discovery cycle runs before the low commit. Its immutable
+pre-live history high-water is never advanced during the trial. Separate
+registration/backfill and late-commit receipts; per-pair latency intervals
+remain conservative post-writer observations. No measured execution yet.
+Unsupported C10 churn, representative EXPLAIN, baseline candidate attempt/conflict
 counters, PG RSS and continuous lock sampling remain **NOT_RUN / NOT_IMPLEMENTED**.
 The serial slice now records raw PostgreSQL WAL/database/table/lock/activity
 snapshots (cumulative stats can lag), Go CPU/peak RSS/allocations and
 bounded per-live-pair discovery latency intervals with sample counts.
 The added observer work is included in observer time; high-water filtering
-requires writers to join before drain, never valid for the late-commit case. These additions are
+is fixed before any live transaction; it must never advance past a late commit. Prototype native candidate/prefix/completion counters and baseline wraps/deferred ticks are retained separately; exact conflicts remain unavailable. These additions are
 unqualified until exact-head review and real execution; no
 general protocol qualification or performance comparison is claimed.
 Idle result is one scheduler cycle, not a full idle pass. The serial

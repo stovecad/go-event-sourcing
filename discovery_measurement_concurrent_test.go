@@ -12,7 +12,7 @@ import (
 )
 
 func disc02Supported(c disc02Cell) bool {
-	return disc02Serial(c) || c.Tenants == 9 && c.Subs == 8 && c.Match == 100 &&
+	return disc02Serial(c) || c.ID == "C9" && c.Tenants == 1 && c.Subs == 1 && c.Writers == 1 && c.Workers == 1 || c.Tenants == 9 && c.Subs == 8 && c.Match == 100 &&
 		(c.ID == "C7" && c.Writers == 4 && c.Workers == 4 || c.ID == "C8" && c.Writers == 1 && c.Workers == 1)
 }
 

@@ -93,7 +93,8 @@ func newDisc02Observations(cell disc02Cell, names []string, commits []disc02Comm
 }
 
 // Only append-then-drain lanes use this high-water filter. It must
-// not be reused for concurrent late commits. Observe durable pair existence,
+// not advance past an uncommitted lower ID. C9 uses the immutable pre-live
+// history high-water, established before any live transaction. Observe durable pair existence,
 // not handler completion or the exact instant of insertion. Read at most the
 // bounded live pair set; use the previous poll start as a conservative lower
 // bound and current full query completion as an upper bound.

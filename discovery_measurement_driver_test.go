@@ -100,7 +100,10 @@ func TestDisc02ManifestAndCaps(t *testing.T) {
 			t.Fatal("concurrent cell capability drift")
 		}
 	}
-	for _, i := range []int{10, 11, 12} {
+	if !disc02Supported(m.Cells[10]) {
+		t.Fatal("C9 driver capability drift")
+	}
+	for _, i := range []int{11, 12} {
 		if disc02Supported(m.Cells[i]) {
 			t.Fatal("unimplemented cell incorrectly enabled")
 		}
@@ -605,24 +608,37 @@ func TestDisc02Driver(t *testing.T) {
 		reactors[i] = Reactor{Name: name, OrganizationID: orgs[i], EventTypes: []string{"Eligible"}, Store: s, Handle: func(context.Context, EventEnvelope) error { return nil }, DisableHistoricalSeeding: f.research}
 	}
 	cycle := 0
+	var counters disc02NativeCounters
 	step := func(c context.Context) (int, int, error) {
 		defer func() { cycle++ }()
 		scanned, inserted := 0, 0
 		if f.research {
+			reports := make([]protoFanOutReport, len(tenants))
 			sc, ins, err := disc02Tasks(c, cell.Workers, len(tenants), cycle, func(one context.Context, i int) (int, int, error) {
 				rep, err := protoDiscoverOneStep(one, f.pool, tenants[i], protoFanOutBudget{MaxSubscriptions: 64, MaxDeliveries: 64, TxTimeout: 5 * time.Second})
+				reports[i] = rep
 				return rep.ScannedSubs, rep.InsertedDeliveries, err
 			})
 			if err != nil {
 				return 0, 0, err
 			}
 			scanned, inserted = sc, ins
+			for _, rep := range reports {
+				counters.PrototypeTicks++
+				counters.PrototypeCandidateAttempts += int64(rep.CandidateAttempts)
+				counters.PrototypeConsumedPrefix += int64(rep.ConsumedPrefixSubs)
+				if rep.EventCompleted {
+					counters.PrototypeCompleted++
+				}
+			}
 		}
 		if *disc02Lane == "kernel" || !f.research {
+			reports := make([]ReactorSeedScanReport, len(reactors))
 			sc, ins, err := disc02Tasks(c, cell.Workers, len(reactors), cycle, func(one context.Context, i int) (int, int, error) {
 				r := reactors[i]
 				if *disc02Lane == "kernel" {
 					rep, err := r.TickOnce(one, f.pool)
+					reports[i] = rep.Seed
 					return rep.Seed.Scanned, rep.Seed.Inserted, err
 				}
 				tx, err := f.pool.Begin(one)
@@ -634,6 +650,7 @@ func TestDisc02Driver(t *testing.T) {
 				if err == nil {
 					err = tx.Commit(one)
 				}
+				reports[i] = rep
 				return rep.Scanned, rep.Inserted, err
 			})
 			if err != nil {
@@ -641,6 +658,15 @@ func TestDisc02Driver(t *testing.T) {
 			}
 			scanned += sc
 			inserted += ins
+			for _, rep := range reports {
+				counters.ReactorTicks++
+				if rep.Wrapped {
+					counters.BaselineWraps++
+				}
+				if rep.Deferred {
+					counters.BaselineDeferred++
+				}
+			}
 		}
 		return scanned, inserted, nil
 	}
@@ -661,7 +687,42 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("before stats")
 	}
 	appendStart := time.Now()
-	samples, err := appendPhase(work, false)
+	var samples []disc02Commit
+	var late disc02LateProof
+	var backfill map[string]any
+	if cell.ID == "C9" {
+		samples, late, err = disc02C9(work, f, reader, s, cell, &versions, start, step, func(c context.Context) error {
+			registered := time.Now()
+			name := disc02Names(2)[1]
+			r := Reactor{Name: name, OrganizationID: disc02Org, EventTypes: []string{"Eligible"}, Store: s, Handle: func(context.Context, EventEnvelope) error { return nil }, DisableHistoricalSeeding: f.research}
+			var cutoff int64
+			if err := reader.QueryRow(c, "SELECT max(event_id) FROM es_stored_events").Scan(&cutoff); err != nil {
+				return err
+			}
+			if f.research {
+				sub, err := protoRegisterSubscription(c, f.pool, disc02Org, name, []string{"Eligible"})
+				if err != nil || sub.BackfillEnd != cutoff {
+					return errors.New("registration horizon mismatch")
+				}
+			}
+			registrationNS := time.Since(registered).Nanoseconds()
+			var err error
+			backfill, err = disc02Backfill(c, f, reader, r, cutoff, int64(cell.History+64))
+			if err != nil {
+				return err
+			}
+			backfill["registration_ns"] = registrationNS
+			names = append(names, name)
+			orgs = append(orgs, disc02Org)
+			reactors = append(reactors, r)
+			return nil
+		})
+		if err == nil && disc02Write(dir, "registration-backfill.json", backfill) != nil {
+			err = errors.New("registration/backfill artifact")
+		}
+	} else {
+		samples, err = appendPhase(work, false)
+	}
 	if err != nil {
 		t.Fatal("live append incomplete")
 	}
@@ -679,7 +740,9 @@ func TestDisc02Driver(t *testing.T) {
 	drainStart := time.Now()
 	var scanned, inserted, cycles int64
 	var observerNS int64
-	observations := newDisc02Observations(cell, names, samples)
+	observationCell := cell
+	observationCell.Subs = len(names) / cell.Tenants
+	observations := newDisc02Observations(observationCell, names, samples)
 	for {
 		if drain.Err() != nil || disc02DiskCaps() != nil {
 			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
@@ -726,6 +789,16 @@ func TestDisc02Driver(t *testing.T) {
 		}
 		break
 	}
+	if cell.ID == "C9" {
+		late.LowerNS = append([]int64(nil), observations.lower[64*observationCell.Subs:65*observationCell.Subs]...)
+		late.UpperNS = append([]int64(nil), observations.first[64*observationCell.Subs:65*observationCell.Subs]...)
+		if disc02Write(dir, "late-commit.json", late) != nil {
+			t.Fatal("late commit artifact")
+		}
+	}
+	if disc02Write(dir, "native-counters.json", counters) != nil {
+		t.Fatal("native counters artifact")
+	}
 	// Compare canonical source/outbox, receipts and delivery identities across
 	// A/B. Hashing is separate observer/verification cost, not drain time.
 	drainNS := time.Since(drainStart).Nanoseconds()
@@ -733,7 +806,7 @@ func TestDisc02Driver(t *testing.T) {
 	if err != nil || disc02Write(dir, "stats-after.json", after) != nil {
 		t.Fatal("after stats")
 	}
-	latency, err := observations.summary(cell)
+	latency, err := observations.summary(observationCell)
 	if err != nil || disc02Write(dir, "discovery-latency.json", latency) != nil {
 		t.Fatal("live pair observation coverage")
 	}
@@ -751,7 +824,7 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("canonical pair digest")
 	}
 	verifyNS := time.Since(verifyStart).Nanoseconds()
-	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"candidate attempts/conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
+	result := map[string]any{"cell": cell.ID, "tenants": cell.Tenants, "writers": cell.Writers, "workers": cell.Workers, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "append_phase_includes_registration_backfill": cell.ID == "C9", "unavailable_metrics": []string{"baseline candidate attempts/conflicts", "prototype exact conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}
