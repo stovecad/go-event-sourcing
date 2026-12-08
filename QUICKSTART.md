@@ -7,18 +7,36 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-Use the repository-pinned module/dependencies. The application applies the six numbered migrations explicitly in order. Retrieve
-exact bytes with `es.MigrationSQL("0001_init.sql")` and subsequent names; the
-library never executes migration SQL.
-Use a separate disposable PostgreSQL 16 database for tests. See the
-[README](README.md) for the actual fixture and test environment contract.
-Never point a test reset or benchmark at a shared or production database.
+In your application's Go module:
+
+```sh
+go get github.com/stovecad/go-event-sourcing@v0.1.0
+```
+
+The application explicitly applies the six numbered migrations in order.
+Use `es.MigrationSQL(name)` to retrieve the exact bytes (see the
+[ordered migration list](API.md#migration-distribution)); execute them using
+your own migration runner and record their applied versions. The library
+does not connect or run DDL on import. Never apply fixture resets to shared
+or production databases.
+
+For the repository's original database-free example and real-PG transaction
+tests below, check out the released v0.1.0 source separately:
+
+```sh
+git clone --branch v0.1.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+cd go-event-sourcing
+export GOWORK=off
+```
+
+Use a supported patched Go toolchain and a separate disposable PostgreSQL 16
+instance. See [CONTRIBUTING.md](CONTRIBUTING.md) for the fixture contract.
 
 For pure Go tests, from the module directory:
 
 ```sh
-go test -short ./...
-go vet ./...
+env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -count=1 ./...
+go vet -mod=readonly ./...
 ```
 
 ## 2. Define the domain
@@ -105,6 +123,130 @@ Do not share a mutable root across concurrent requests. Registry/upcaster
 configuration must be complete before use. A projector or snapshot is not
 a substitute for current authorization.
 
-## 4. Next steps
+The transaction sequence below uses the actual public APIs. It is a
+**single new-stream synthetic command** fragment, not a production command
+handler: the caller supplies a private root with staged events, trusted
+metadata, a canonical command digest, and an already-open transaction in
+which it has checked fresh authorization and command identity. Production
+callers also write any required domain authority changes in that same
+transaction and resolve duplicate receipts before attempting a new append.
 
-See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the runnable synthetic example in `examples/labels`.
+```go
+// Imports: context, encoding/json, time, github.com/jackc/pgx/v5,
+// github.com/stovecad/go-event-sourcing (alias es).
+func commitStaged[S any](
+    ctx context.Context, tx pgx.Tx, store es.Store,
+    root *es.AggregateRoot[S], meta es.EventMetadata, digest string,
+) error {
+    // Bounded detached cleanup, including if the request is canceled.
+    defer func() {
+        cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+        defer cancel()
+        _ = tx.Rollback(cleanup)
+    }()
+
+    expected := es.ExpectedVersion(root.Version())
+    stored, err := es.AppendAggregatePendingWithinTx(ctx, tx, store, root, meta)
+    if err != nil { return err }
+    // Insert application-owned authority changes here, if required.
+    if err := store.InsertReceiptWithinTx(ctx, tx, es.Receipt{
+        Key: root.Key(), CommandID: meta.CommandID, ActorID: meta.ActorID,
+        CanonicalDigest: digest, OriginalExpectedVersion: expected,
+        Outcome: json.RawMessage(`{"ok":true}`),
+    }); err != nil { return err }
+
+    if err := tx.Commit(ctx); err != nil { return err }
+    return root.AcceptCommitted(stored)
+}
+```
+
+Discard the private root on error. If COMMIT is uncertain or postcommit
+acknowledgment fails, do not blindly retry or reuse the root; resolve the
+original receipt/history under fresh authorization. The example does not
+implement authorization or duplicate-command resolution. No-op commands
+need their own receipt-only path with current authorization/version fences.
+
+## 4. Run the real PostgreSQL transaction test
+
+These commands run against a fresh, dedicated local container. The password
+is a disposable fixture value only. The repository's test fixture creates,
+resets and drops its own tables, so **never reuse an existing database**.
+Run the entire block in the released source directory from step 1. It requires Bash and a local Docker daemon, allocates a loopback port dynamically, and cleans up only the newly created container. Do not split the block into independent commands.
+
+```bash
+bash <<'BASH'
+set -euo pipefail
+# Use a local Docker daemon (not a remote TCP/SSH context).
+unset DOCKER_HOST
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+case "$endpoint" in unix://*) ;; *) echo 'Local Unix-socket Docker required' >&2; exit 1 ;; esac
+cid=$(docker run --rm -d \
+  -e POSTGRES_USER=es105 -e POSTGRES_PASSWORD=es105_demo_only \
+  -e POSTGRES_DB=es105_test -p 127.0.0.1::5432 postgres:16)
+[[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if ! docker stop "$cid" >/dev/null; then
+    echo 'Fixture cleanup failed; discard this container' >&2
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+mapping=$(docker port "$cid" 5432/tcp)
+[[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+port=${BASH_REMATCH[1]}
+ready=0
+for ((i=0; i<60; i++)); do
+  if docker exec "$cid" pg_isready -h 127.0.0.1 -U es105 -d es105_test >/dev/null 2>&1 \
+    && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[[ "$ready" -eq 1 ]] || { echo 'PostgreSQL TCP readiness failed' >&2; exit 1; }
+[[ $(docker inspect --format '{{.State.Running}}' "$cid") == true ]]
+[[ $(docker port "$cid" 5432/tcp) == "$mapping" ]]
+export PG_URL="postgresql://es105:es105_demo_only@127.0.0.1:$port/es105_test?sslmode=disable"
+export ES105_DISPOSABLE_ONLY=1 ES105_REQUIRE_PG=1 GOWORK=off
+go test -mod=readonly -race -count=1 -v -run '^TestESGO01j_(TypedAggregateAppendInCallerOwnedTransaction|FailedReceiptRollsBackEventsAndPendingCanDiscard|CASAndEmptyCommandGuards)$' .
+BASH
+```
+
+The existing [transaction integration tests](typed_integration_pg_test.go)
+exercise actual COMMIT, persisted history, receipt/outbox counts, failed
+receipt rollback and CAS/no-op guards. A PASS requires a real PostgreSQL
+connection; missing PostgreSQL is not a substitute for that evidence.
+The pure-Go labels example below stages events without a database and does
+not demonstrate a successful SQL commit:
+
+```sh
+go run -mod=readonly ./examples/labels
+```
+
+## 5. Run the complete PostgreSQL example
+
+The [runnable PostgreSQL labels example](examples/labels-postgres/README.md)
+demonstrates the full caller-owned transaction, receipt/outbox, physical
+COMMIT and independent read-only bounded replay. It includes guarded
+disposable PostgreSQL 16 setup and race-enabled tests for successful
+readback, duplicate-receipt rollback and stale CAS.
+
+The example is new after v0.1.0. Use a separate checkout containing the
+example (once integrated into the default branch), not the v0.1.0 checkout
+from step 1:
+
+```sh
+git clone https://github.com/stovecad/go-event-sourcing.git go-es-example
+cd go-es-example
+```
+
+Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
+from that repository root. The example is synthetic; it does not provide
+production authorization, receipt resolution or external-effect delivery.
+
+## 6. Next steps
+
+See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the pure-Go synthetic example in [`examples/labels`](examples/labels).
