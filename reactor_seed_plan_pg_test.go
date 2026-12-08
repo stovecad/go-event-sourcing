@@ -120,7 +120,7 @@ func esSeedDescribe(t *testing.T, size int, phase, mode string, plan esSeedExpla
 func esSeedExplainDirect(t *testing.T, pool *pgxpool.Pool, count int, phase, sqlKind, query string) {
 	t.Helper()
 	var raw []byte
-	args := []any{"org_A", int64(count/2), maxReactorSeedScanEvents, "seed-plan-worker"}
+	args := []any{"org_A", int64(count / 2), maxReactorSeedScanEvents, "seed-plan-worker"}
 	if query == reactorSeedPageQuery {
 		args = append(args, int64(count))
 	}
