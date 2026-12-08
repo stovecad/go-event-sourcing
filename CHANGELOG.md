@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Improve installation, architecture and transaction onboarding documentation.
+- Add a runnable synthetic PostgreSQL labels example with physical COMMIT, receipt/outbox, bounded replay, durable readback, and race-enabled integration tests.
 
 ## v0.1.0 — 2026-12-08
 

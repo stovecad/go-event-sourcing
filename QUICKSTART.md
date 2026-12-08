@@ -20,8 +20,8 @@ your own migration runner and record their applied versions. The library
 does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
-For the repository's executable examples and real-PG test below, check out
-the released source separately:
+For the repository's original database-free example and real-PG transaction
+tests below, check out the released v0.1.0 source separately:
 
 ```sh
 git clone --branch v0.1.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
@@ -226,6 +226,27 @@ not demonstrate a successful SQL commit:
 go run -mod=readonly ./examples/labels
 ```
 
-## 5. Next steps
+## 5. Run the complete PostgreSQL example
+
+The [runnable PostgreSQL labels example](examples/labels-postgres/README.md)
+demonstrates the full caller-owned transaction, receipt/outbox, physical
+COMMIT and independent read-only bounded replay. It includes guarded
+disposable PostgreSQL 16 setup and race-enabled tests for successful
+readback, duplicate-receipt rollback and stale CAS.
+
+The example is new after v0.1.0. Use a separate checkout containing the
+example (once integrated into the default branch), not the v0.1.0 checkout
+from step 1:
+
+```sh
+git clone https://github.com/stovecad/go-event-sourcing.git go-es-example
+cd go-es-example
+```
+
+Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
+from that repository root. The example is synthetic; it does not provide
+production authorization, receipt resolution or external-effect delivery.
+
+## 6. Next steps
 
 See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the pure-Go synthetic example in [`examples/labels`](examples/labels).
