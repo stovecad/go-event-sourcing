@@ -44,12 +44,12 @@ func (disc02Tracer) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepare
 
 type disc02C0Timing struct {
 	Transactions, BeginNS, BodyNS, CommitNS, TailNS, TotalNS int64
-	Trace                                                   disc02Trace
+	Trace                                                    disc02Trace
 }
 
 type disc02C0Report struct {
 	Scanned, Inserted, Attempts, Consumed int
-	Wrapped, Empty, Completed           bool
+	Wrapped, Empty, Completed             bool
 }
 
 // Native SQL and transaction boundaries are unchanged. Prototype hooks
@@ -228,11 +228,11 @@ func disc02C0Poll(c context.Context, reader *pgxpool.Conn, o *disc02Observations
 
 type disc02C0DrainResult struct {
 	Scanned, Inserted, Cycles, ObserverNS, DrainNS, TerminalPollNS, OracleNS int64
-	PeriodicPolls, MissedSlots                                             int
-	Timing                                                                disc02C0Timing
-	Coverage                                                              disc02Coverage
-	Counters                                                              disc02NativeCounters
-	PollOffsetsNS                                                         []int64
+	PeriodicPolls, MissedSlots                                               int
+	Timing                                                                   disc02C0Timing
+	Coverage                                                                 disc02Coverage
+	Counters                                                                 disc02NativeCounters
+	PollOffsetsNS                                                            []int64
 }
 
 func disc02C0Drain(c context.Context, f *disc02Fixture, reader *pgxpool.Conn, r Reactor, cell disc02Cell, o *disc02Observations, high int64, start time.Time) (v disc02C0DrainResult, err error) {
