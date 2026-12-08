@@ -1,0 +1,83 @@
+# Standalone library CI.
+name: Go Event Sourcing CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: es-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ''
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ''
+    services:
+      postgres:
+        image: docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+        env:
+          POSTGRES_USER: es105
+          POSTGRES_PASSWORD: es105_ci_fixture_only
+          POSTGRES_DB: es105_test
+        ports:
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd "pg_isready -U es105 -d es105_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify standalone module and fixture
+        shell: bash
+        env:
+          PG_CONTAINER_ID: ${{ job.services.postgres.id }}
+          PG_HOST_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$(go list -m)" = github.com/stovecad/go-event-sourcing
+          test "$(go env GOWORK)" = off
+          [[ "$PG_HOST_PORT" =~ ^[0-9]+$ ]]
+          test "$(docker port "$PG_CONTAINER_ID" 5432/tcp)" = "127.0.0.1:$PG_HOST_PORT"
+          test "$(docker exec "$PG_CONTAINER_ID" psql -U es105 -d es105_test -Atqc "SELECT current_database() || ':' || current_user || ':' || (current_setting('server_version_num')::int / 10000)::text")" = "es105_test:es105:16"
+          test "$(go version)" = 'go version go1.27.4 linux/amd64'
+          test "$(docker inspect --format '{{.Image}}' "$PG_CONTAINER_ID")" = "$(docker image inspect --format '{{.Id}}' docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84)"
+          test "$(docker exec "$PG_CONTAINER_ID" psql -U es105 -d es105_test -Atqc "SELECT current_setting('server_version_num')")" = 160016
+          go version
+          docker inspect --format '{{.Image}}' "$PG_CONTAINER_ID"
+          git rev-parse HEAD
+      - name: Acquire locked public dependencies
+        run: |
+          set -euo pipefail
+          go mod download all
+          git diff --exit-code -- go.mod go.sum
+      - name: Standalone qualification (unit, real PG16/race, CLI, migration and consumer)
+        env:
+          GOPROXY: 'off'
+          PG_URL: postgresql://es105:es105_ci_fixture_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/es105_test?sslmode=disable
+          ES105_DISPOSABLE_ONLY: '1'
+          ES105_REQUIRE_PG: '1'
+        run: bash scripts/qualify.sh
+      - name: Confirm dependency locks unchanged
+        if: always()
+        run: git diff --exit-code -- go.mod go.sum

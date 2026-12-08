@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Shared standalone qualification, run from module root; no deployment or DB creation.
+set -euo pipefail
+export GOWORK=off GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=readonly
+root="$(pwd -P)"
+test "$(go version)" = "go version go1.27.4 linux/amd64"
+test "$(go list -m)" = github.com/stovecad/go-event-sourcing
+test "$(go env GOWORK)" = off
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
+cp go.mod go.sum "$scratch/"
+locks() {
+  cmp go.mod "$scratch/go.mod"
+  cmp go.sum "$scratch/go.sum"
+}
+migrations() {
+  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 6
+  while read -r expected file; do
+    test "$(git hash-object -- "$file")" = "$expected"
+  done <<'MIGRATIONS'
+a1df3cc913a566203714c8cc3f71082aea314fed  migrations/0001_init.sql
+cb2d2eaa2cfa4ed95f87e89294b8817f30bfec2f  migrations/0002_snapshots.sql
+e8146e112af5ca75a87c8009ab61b9252ed5156a  migrations/0003_projection_generations.sql
+8f3c8e0ef03bea8af2b347ff93069d6ebca5d4cc  migrations/0004_reactors.sql
+3245d84a9463e13afb31ad7d48e301988d92164c  migrations/0005_reactor_seed_scan.sql
+7b0c047a233657b079926ae59889e26ff46b99be  migrations/0006_reactor_inflight_lease_idx.sql
+MIGRATIONS
+  echo "ES_OSS_MIGRATIONS_6_OF_6 PASS"
+}
+migrations
+format="$(gofmt -l .)"
+test -z "$format" || { printf '%s\n' "$format"; exit 1; }
+go mod verify
+go list -mod=readonly -m all
+locks
+go vet -mod=readonly ./...
+go build -mod=readonly -trimpath -o "$scratch/esctl" ./cmd/esctl
+env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -count=1 -timeout=4m ./...
+# The real-PG suite must fail if the fixture is absent, not skip integration tests.
+test "${ES105_DISPOSABLE_ONLY:-}" = 1
+test "${ES105_REQUIRE_PG:-}" = 1
+test -n "${PG_URL:-}"
+go test -mod=readonly -count=1 -race -timeout=18m -v ./... | tee "$scratch/pg-race.log"
+# Exact existing optional diagnostics; reject missing, extra or new skipped tests.
+cat > "$scratch/expected-skips" <<'SKIPS'
+TestESGO01n_OptionalLargeExplainAnalyzeBenchmarks
+TestESGO01p_OptionalReactorPlannerStatsAndFullCyclicSweep
+TestESGO01r_OptionalGenericAndCustomPlanBoundedAtScale
+TestESGO01s_OptionalMixedReactorLoad
+SKIPS
+LC_ALL=C awk '/^[[:space:]]*--- SKIP: / { print $3 }' "$scratch/pg-race.log" | LC_ALL=C sort > "$scratch/actual-skips"
+diff -u "$scratch/expected-skips" "$scratch/actual-skips"
+echo "ES_OSS_EXACT_OPTIONAL_SKIPS_4_OF_4 PASS"
+# Execute the public synthetic example; compilation alone is insufficient.
+example="$(go run -mod=readonly ./examples/labels)"
+printf '%s\n' "$example"
+test "$example" = 'staged labels: [example]; pending events: 1'
+echo "ES_OSS_LABELS_EXAMPLE PASS"
+# Independent consumer: separate go.mod and working directory, no parent workspace.
+mkdir "$scratch/consumer" "$scratch/library"
+# Copy the standalone module outside its original tree; no sibling source dependency.
+cp -R "$root/." "$scratch/library/"
+rm -rf "$scratch/library/.git"
+(
+  cd "$scratch/consumer"
+  go mod init example.invalid/es-consumer
+  go mod edit -require=github.com/stovecad/go-event-sourcing@v0.0.0 \
+    -replace=github.com/stovecad/go-event-sourcing="$scratch/library"
+  cp "$root/go.sum" .
+  cat > consumer_test.go <<'GO'
+package consumer
+import (
+  "crypto/sha1"
+  "errors"
+  "fmt"
+  "io/fs"
+  "testing"
+  es "github.com/stovecad/go-event-sourcing"
+)
+func TestPublicImport(t *testing.T) {
+  if es.NewRegistry() == nil { t.Fatal("nil registry") }
+  _ = es.Store{Registry: es.NewRegistry()}
+}
+func TestEmbeddedMigrations(t *testing.T) {
+  want := map[string]string{
+    "0001_init.sql": "a1df3cc913a566203714c8cc3f71082aea314fed",
+    "0002_snapshots.sql": "cb2d2eaa2cfa4ed95f87e89294b8817f30bfec2f",
+    "0003_projection_generations.sql": "e8146e112af5ca75a87c8009ab61b9252ed5156a",
+    "0004_reactors.sql": "8f3c8e0ef03bea8af2b347ff93069d6ebca5d4cc",
+    "0005_reactor_seed_scan.sql": "3245d84a9463e13afb31ad7d48e301988d92164c",
+    "0006_reactor_inflight_lease_idx.sql": "7b0c047a233657b079926ae59889e26ff46b99be",
+  }
+  for name, expected := range want {
+    b, err := es.MigrationSQL(name)
+    if err != nil || len(b) == 0 { t.Fatalf("%s: %v", name, err) }
+    h := sha1.New()
+    fmt.Fprintf(h, "blob %d%c", len(b), byte(0))
+    h.Write(b)
+    if fmt.Sprintf("%x", h.Sum(nil)) != expected { t.Fatalf("migration drift: %s", name) }
+    original := b[0]
+    b[0] ^= 0xff
+    again, err := es.MigrationSQL(name)
+    if err != nil || len(again) == 0 || again[0] != original { t.Fatalf("shared migration bytes: %s", name) }
+  }
+  for _, name := range []string{"../0001_init.sql", "migrations/0001_init.sql", "missing.sql"} {
+    if _, err := es.MigrationSQL(name); !errors.Is(err, fs.ErrNotExist) { t.Fatalf("unexpected error for %s: %v", name, err) }
+  }
+}
+GO
+  GOFLAGS= go mod tidy
+  go test -mod=readonly -count=1 -v ./...
+  cmp "$root/go.mod" "$scratch/library/go.mod"
+  cmp "$root/go.sum" "$scratch/library/go.sum"
+)
+locks
+migrations
+echo "ES_OSS_STANDALONE_LOCKED_BUILD_PG_RACE_CONSUMER PASS"

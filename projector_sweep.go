@@ -1,0 +1,93 @@
+package eventsourcing
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// MaxProjectionSweepStreams caps stream keys scanned per call.
+const MaxProjectionSweepStreams = 64
+
+// ProjectionSweepPage records projector progress, not a domain event.
+// NextAfterAggregateID is the keyset cursor for this scan pass.
+type ProjectionSweepPage struct {
+	NextAfterAggregateID string
+	ScannedStreams       int
+	AppliedEvents        int
+	EndOfPass            bool
+}
+
+// SweepPendingPage discovers a bounded page of lagging streams for an
+// authorized organization and applies a bounded event page to each stream.
+// It never uses event_id allocation order as a commit cursor.
+//
+// Each successful per-stream page commits its read model and checkpoint in
+// one transaction. On failure, the returned cursor points only past streams
+// whose transactions committed; restarting from the empty cursor is also
+// safe because checkpoints prevent duplicate projection.
+//
+// New commits behind the cursor require a new pass starting at "".
+// EndOfPass does not imply permanent catch-up during concurrent writes.
+func (p Projector) SweepPendingPage(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	scope ProjectionScope,
+	afterAggregateID string,
+	streamLimit int,
+	eventLimit int,
+) (ProjectionSweepPage, error) {
+	progress := ProjectionSweepPage{NextAfterAggregateID: afterAggregateID}
+	if pool == nil || !scope.valid() || scope.Projector != p.Name ||
+		scope.AggregateType != p.AggregateType || p.Generation <= 0 ||
+		p.Apply == nil || streamLimit < 1 || streamLimit > MaxProjectionSweepStreams ||
+		eventLimit < 1 || eventLimit > MaxProjectionPageEvents {
+		return progress, ErrInvalidEvent
+	}
+
+	// Release the query and connection before beginning per-stream
+	// transactions; this works even when pool.MaxConns is one.
+	rows, err := pool.Query(ctx, "SELECT h.aggregate_id FROM es_stream_heads h "+
+		"LEFT JOIN es_checkpoints c ON c.projector=$1 AND c.generation=$2 "+
+		"AND c.org_id=h.org_id AND c.aggregate_type=h.aggregate_type AND c.aggregate_id=h.aggregate_id "+
+		"WHERE h.org_id=$3 AND h.aggregate_type=$4 AND h.aggregate_id>$5 "+
+		"AND h.head_version>COALESCE(c.last_version,0) "+
+		"ORDER BY h.aggregate_id LIMIT $6",
+		scope.Projector, p.Generation, scope.OrganizationID,
+		scope.AggregateType, afterAggregateID, streamLimit)
+	if err != nil {
+		return progress, err
+	}
+	keys := make([]string, 0, streamLimit)
+	for rows.Next() {
+		var aggregateID string
+		if err := rows.Scan(&aggregateID); err != nil {
+			rows.Close()
+			return progress, err
+		}
+		keys = append(keys, aggregateID)
+	}
+	rows.Close()
+	err = rows.Err()
+	if err != nil {
+		return progress, err
+	}
+
+	progress.EndOfPass = len(keys) < streamLimit
+	for _, aggregateID := range keys {
+		key := AggregateKey{
+			OrganizationID: scope.OrganizationID,
+			AggregateType:  scope.AggregateType,
+			AggregateID:    aggregateID,
+		}
+		n, err := p.ProjectStreamPage(ctx, pool, key, eventLimit)
+		if err != nil {
+			progress.EndOfPass = false
+			return progress, err
+		}
+		progress.ScannedStreams++
+		progress.AppliedEvents += n
+		progress.NextAfterAggregateID = aggregateID
+	}
+	return progress, nil
+}

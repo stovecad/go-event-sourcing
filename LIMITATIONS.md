@@ -1,0 +1,12 @@
+# Limitations
+
+This initial library is not a complete production platform or a claim of full feature parity with another framework.
+
+- Application-side authentication, tenant and resource authorization, revocation fences, protected audit, privacy and retention are required. Tenant keys and structural integrity checks do not prove authorization.
+- Snapshot digests detect corruption, not forged state. Only trusted producers may save committed domain state; validate schema/codec and replay parity. Fallback history may be expensive.
+- Legacy unbounded reads and whole-stream projection are retained for compatibility. Use bounded APIs for new integrations; JSON transfer bounds do not bound all memory, metadata, PostgreSQL work or reducer expansion. Qualify hot-stream write latency, catch-up scheduling, sparse historical query scans, dense reactor discovery and lease churn on representative workloads. Diagnostic indexes/query shapes are not automatically production migrations.
+- Shadow generations need application-specific parity, fresh operator authorization, and explicit cutover. EndOfPass does not guarantee catch-up.
+- External effects are at least once, not exactly once. Provider idempotency and poison-schema quarantine/redrive policies need deployment-specific verification.
+- CLI is read-only, not an authorization or audit service. Use least-privilege credentials.
+- Backup/PITR, live retention, migration rollback policy, workload limits and operational SLOs belong to deployment qualification.
+- Three historical internal protocol namespaces are preserved byte-exact for mixed-version advisory locking, reactor effect identity and snapshot checksums. They are compatibility identifiers, not secrets; renaming them would require a separate compatibility migration.

@@ -1,0 +1,159 @@
+package eventsourcing
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ErrNoPendingEvents means a command has no new aggregate events to append.
+// For a domain no-op, the PLT application may write a receipt only, in its
+// OWN transaction; do not invent a domain event to record a no-op.
+var ErrNoPendingEvents = errors.New("eventsourcing: aggregate has no pending events")
+
+// TypedEventCodec is a domain-owned, version-pinned JSON codec for one
+// (event type, numeric schema version). It does not choose event types from
+// untrusted JSON and does not perform SQL, authorization or event dispatch.
+// Validate must be deterministic and side-effect-free; returned callback
+// errors are redacted. A codec cannot upgrade a stored event across versions:
+// use an explicit Upcasters chain for historical schema evolution.
+type TypedEventCodec[T any] struct {
+	Type          string
+	SchemaVersion int
+	Validate      func(T) error
+}
+
+func (c TypedEventCodec[T]) valid() bool {
+	return c.Type != "" && c.SchemaVersion >= 1 && c.Validate != nil
+}
+
+// Signature is a stable handler-map key for AggregatePartial. It is distinct
+// from an aggregate stream version or an EventEnvelope.EventID.
+func (c TypedEventCodec[T]) Signature() EventSignature {
+	return EventSignature{Type: c.Type, SchemaVersion: c.SchemaVersion}
+}
+
+// DecodePayload strictly decodes this pinned event schema. Unknown JSON
+// object fields, trailing JSON values and JSON null are not accepted.
+// Domain validation runs on the independently decoded value. No raw
+// decoder/validator/serializer error containing user data escapes.
+func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
+	var zero T
+	if !c.valid() {
+		return zero, ErrUnsupportedSchema
+	}
+	if !json.Valid(payload) || bytes.Equal(bytes.TrimSpace(payload), []byte("null")) {
+		return zero, ErrInvalidEvent
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var value T
+	if err := decoder.Decode(&value); err != nil {
+		return zero, ErrInvalidEvent
+	}
+	if err := c.Validate(value); err != nil {
+		return zero, ErrInvalidEvent
+	}
+	return value, nil
+}
+
+// Register installs the codec's exact type/version in the existing Registry.
+// Duplicate registration and invalid configuration fail closed. The codec
+// must be registered BEFORE the first append or replay using that version.
+func (c TypedEventCodec[T]) Register(registry *Registry) error {
+	if registry == nil || !c.valid() {
+		return ErrUnsupportedSchema
+	}
+	return registry.Register(c.Type, c.SchemaVersion, func(payload json.RawMessage) error {
+		_, err := c.DecodePayload(payload)
+		return err
+	})
+}
+
+// Encode creates a validated Event from a typed domain-owned value.
+// Round-tripping through the strict decoder makes a custom JSON Marshaler
+// subject to the same schema and domain validator as persisted history.
+// Returned JSON bytes do not alias caller-provided event payload buffers.
+func (c TypedEventCodec[T]) Encode(value T) (Event, error) {
+	if !c.valid() {
+		return Event{}, ErrUnsupportedSchema
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return Event{}, ErrInvalidEvent
+	}
+	if _, err := c.DecodePayload(payload); err != nil {
+		return Event{}, err
+	}
+	return Event{Type: c.Type, SchemaVersion: c.SchemaVersion,
+		Payload: append(json.RawMessage(nil), payload...)}, nil
+}
+
+// Decode accepts only this codec's EXACT event type and schema version.
+// A v1 event is never silently decoded as v2; use Upcasters before decoding.
+func (c TypedEventCodec[T]) Decode(event Event) (T, error) {
+	var zero T
+	if !c.valid() || event.Type != c.Type || event.SchemaVersion != c.SchemaVersion {
+		return zero, ErrUnsupportedSchema
+	}
+	return c.DecodePayload(event.Payload)
+}
+
+// DecodeEnvelope decodes the stored/upcast event body but does not treat
+// EventEnvelope actor, tenant or command fields as an authorization grant.
+func (c TypedEventCodec[T]) DecodeEnvelope(envelope EventEnvelope) (T, error) {
+	return c.Decode(Event{Type: envelope.Type, SchemaVersion: envelope.SchemaVersion,
+		Payload: envelope.Payload})
+}
+
+// TypedAggregateReducer adapts a typed, pure domain handler to the existing
+// AggregatePartial handler signature. Decode/handler failures abort the staged
+// aggregate transition; domain error strings are never exposed.
+func TypedAggregateReducer[S any, T any](
+	codec TypedEventCodec[T], apply func(*S, T) error,
+) (AggregateReducer[S], error) {
+	if !codec.valid() || apply == nil {
+		return nil, ErrInvalidEvent
+	}
+	return func(state *S, payload json.RawMessage) error {
+		decoded, err := codec.DecodePayload(payload)
+		if err != nil {
+			return err
+		}
+		if err := apply(state, decoded); err != nil {
+			return ErrInvalidEvent
+		}
+		return nil
+	}, nil
+}
+
+// AppendAggregatePendingWithinTx bridges a non-concurrent AggregateRoot to
+// the canonical Store.AppendWithinTx CAS/outbox implementation. The root's
+// exact registry pointer must match Store.Registry. A zero-event command
+// returns ErrNoPendingEvents; PLT may separately insert a no-op receipt.
+//
+// The caller must FIRST resolve trusted tenant, actor and current grants
+// and hold the required authorization fence in THIS SAME pgx.Tx. This helper
+// neither issues authorization checks nor inserts receipts. It does NOT
+// commit, roll back or call root.AcceptCommitted. On success the caller
+// inserts its domain authority changes and idempotency receipt in the same
+// transaction, then calls tx.Commit. ONLY after successful COMMIT should it
+// call root.AcceptCommitted(returned envelopes). On a failed transaction
+// call root.DiscardPending. Never call AcceptCommitted before SQL COMMIT.
+func AppendAggregatePendingWithinTx[S any](
+	ctx context.Context, tx pgx.Tx, store Store,
+	root *AggregateRoot[S], meta EventMetadata,
+) ([]EventEnvelope, error) {
+	if tx == nil || root == nil || store.Registry == nil ||
+		root.registry != store.Registry || !validOperatorKey(root.Key()) {
+		return nil, ErrInvalidEvent
+	}
+	pending := root.PendingEvents()
+	if len(pending) == 0 {
+		return nil, ErrNoPendingEvents
+	}
+	return store.AppendWithinTx(ctx, tx, root.Key(), ExpectedVersion(root.Version()), meta, pending)
+}
