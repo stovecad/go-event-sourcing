@@ -7,18 +7,18 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-These instructions describe the v0.2.0 candidate. Use this pin only after the
-[tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
-are verified; before publication use v0.1.1 and its versioned documentation.
+These instructions describe the v0.3.0 candidate. The published version is v0.2.0.
+Use the v0.3.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified. Until then, use v0.2.0 and its versioned documentation.
 
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.2.0
+go get github.com/stovecad/go-event-sourcing@v0.3.0
 ```
 
-For a new v0.2.0 database, the application explicitly applies all seven numbered
-migrations in order. For upgrades from v0.1.x, preserve the existing six and
+For a new database, the application explicitly applies all seven numbered
+migrations in order. No additional migration is required when upgrading from v0.2.0. For upgrades from v0.1.x, preserve the existing six and
 apply additive 0007 exactly once; follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md)
 before activating new historical seed workers.
 Use `es.MigrationSQL(name)` to retrieve the exact bytes (see the
@@ -28,10 +28,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the v0.2.0 source separately after publication:
+tests below, check out the v0.3.0 source separately after publication:
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.3.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -242,14 +242,56 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example was introduced in v0.1.1 and is included in v0.2.0. Use the same
-versioned checkout from step 1 (seven migrations for v0.2.0); do not mix the
+The example was introduced in v0.1.1 and is included in the v0.3.0 candidate. Use the same
+versioned checkout from step 1 (seven migrations since v0.2.0); do not mix the
 current guide with older migration inventory.
 
 Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
 from that repository root. The example is synthetic; it does not provide
 production authorization, receipt resolution or external-effect delivery.
 
-## 6. Next steps
+## 6. Choose the appropriate testing layer
 
-See [API and integration contract](API.md), [limitations](LIMITATIONS.md), the [pure-Go aggregate testing toolkit](estest/README.md), and the synthetic example in [`examples/labels`](examples/labels). The toolkit proves domain behavior, not durable PostgreSQL guarantees.
+Use [estest](estest/README.md) for aggregate behavior and [handler recipes](estest/HANDLER_TESTING_CONTRACT.md) for projection functions and reactor intent logic. These database-free tests do not simulate commits, checkpoints, claims or provider execution.
+
+For integration tests against a real database, use the v0.3.0 candidate's [pgtest fixture](estest/pgtest/README.md). In an application test file:
+
+```go
+package integration_test
+
+import (
+    "context"
+    "testing"
+    "time"
+
+    "github.com/stovecad/go-event-sourcing/estest/pgtest"
+)
+
+func TestDatabase(t *testing.T) {
+    pool := pgtest.Open(t)
+    ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    defer cancel()
+    if err := pool.Ping(ctx); err != nil {
+        t.Fatal("fixture ping failed")
+    }
+    // Exercise real Store, Projector or Reactor APIs here.
+}
+```
+
+Set PG_URL for a dedicated disposable local PostgreSQL 16 database named
+es105_test, role es105, and set ES105_DISPOSABLE_ONLY=1 and
+ES105_REQUIRE_PG=1. Use the [disposable Docker setup](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
+as the setup/cleanup pattern, replacing the example's Go commands with your
+test command in the owned container block. Use a process-wide test timeout.
+Missing PG_URL skips only outside the required lane; invalid configuration fails.
+
+Each fixture applies all seven embedded migrations to a unique owned schema.
+The fixture-owned pool allows four connections plus one independent setup/cleanup
+connection. Do not close or reconfigure the pool; join workers, end transactions,
+close rows and release borrowers. Register bounded application-owned DDL cleanup
+after Open. A drain/ownership/cleanup failure retains or requires discarding the
+disposable instance, not forced Close or destructive recovery.
+
+## 7. Next steps
+
+See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the synthetic example in [examples/labels](examples/labels).

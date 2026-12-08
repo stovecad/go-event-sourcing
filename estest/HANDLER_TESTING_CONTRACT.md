@@ -1,8 +1,6 @@
-# ES-DX-02B — handler testing boundary (proposal for independent review)
+# Projection and reactor handler testing recipes
 
-Status: design + runnable proof-of-concept recipes only; no new public API.
-Qualified baseline: 0b0bdd143207c4e74b19e98e30797e0c14ef8fdb. Issue #12.
-Do not include this work in the initial reliability release.
+Accepted runnable recipes (DX-02B, #13), included in the v0.3.0 candidate. No new public API. See [external-package examples and tests](handler_recipes_test.go).
 
 ## Minimal contract
 
@@ -65,11 +63,12 @@ existing Projector/Reactors/Store APIs, with independent durable readback,
 transaction failure and competing worker tests; external provider
 atomic idempotency is a separate application/provider obligation.
 
-## Acceptance gate
+## Run the recipes
 
-External-package runnable examples and targeted tests under the existing
-pure race gate. Design review first: approve the no-new-API boundary and
-the examples; only then implement any accepted follow-up (if no helpers
-are justified, the examples/documentation are the implementation).
-Existing estest contracts remain unchanged. No production migration or
-release change. No merge without PLATFORM disposition.
+From the module root, use the existing pure-Go test lane:
+
+```sh
+env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -race -count=1 -v ./estest
+```
+
+For real database tests, see [pgtest](pgtest/README.md). The accepted real fixture is separate from the pure callback recipes; it does not add a projection or reactor testing runtime.

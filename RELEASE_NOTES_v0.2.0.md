@@ -1,6 +1,6 @@
-# Go Event Sourcing v0.2.0 — release notes candidate
+# Go Event Sourcing v0.2.0 — release notes
 
-Prepared for publication; the tag and module are not asserted available yet.
+Published December 8, 2026. See the [published release](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.2.0).
 
 ### Developer experience
 - New pure-Go `estest` aggregate testing toolkit: Given/When/Then, synthetic history, real replay/upcasting and typed state/event/error assertions. Test domain behavior without PostgreSQL; these tests do not prove durable transactions.
@@ -13,6 +13,6 @@ Prepared for publication; the tag and module are not asserted available yet.
 ### Upgrade required
 Go 1.25.0 minimum, PostgreSQL 16 tested, dependency pins unchanged. Seven explicit migrations; original six byte-identical. Apply additive 0007 before new workers, stop and drain all old historical seed workers before activation. Do not mix old/new seeders. For rollback, drain new workers, reset affected cursors to zero/NULL transactionally, retain the added schema and deliveries, then resume old workers (old behavior loses the finite-pass guarantee). See [upgrade guide](REACTOR_SEED_UPGRADE.md).
 
-After publication: `go get github.com/stovecad/go-event-sourcing@v0.2.0`. Until then use published v0.1.1 and its tagged documentation.
+Install: `go get github.com/stovecad/go-event-sourcing@v0.2.0`.
 
-Combined functional master passed real PG16/race, pure estest, migration integrity and locked consumer qualification ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48057932347)). Final release SHA/CI and public module availability must be verified separately. No production deployment, performance or real network-failure qualification. Research discovery and later handler/PG testing harness work are not included.
+Combined functional master passed real PG16/race, pure estest, migration integrity and locked consumer qualification ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48057932347)). [Final release CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48061164594) passed before publication. No production deployment, performance or real network-failure qualification. Research discovery and later handler/PG testing harness work are not included.
