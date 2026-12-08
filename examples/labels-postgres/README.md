@@ -6,20 +6,67 @@ an application command handler or a production migration runner.
 
 ## Run against a dedicated PostgreSQL 16 instance
 
-From the repository root, with a supported Go toolchain (minimum Go 1.25.0):
+From the repository root, with a supported Go toolchain (minimum Go 1.25.0),
+run the entire block below. It requires Bash and a local Unix-socket Docker
+daemon. It allocates a fresh loopback port, isolates inherited PostgreSQL
+settings, checks the owned container before each Go command, and cleans up
+only that container while preserving the original failure status. The password
+is a disposable fixture value. Do not split the block into independent commands
+or run it against a shared or production database.
 
-```sh
-docker run --rm -d --name go-es-labels-pg \
+```bash
+bash <<'BASH'
+set -euo pipefail
+# Use the selected local Unix-socket daemon, pinned for every Docker call.
+unset DOCKER_HOST
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+case "$endpoint" in unix:///*) ;; *) echo 'Local Unix-socket Docker required' >&2; exit 1 ;; esac
+[[ "$endpoint" != *$'\n'* ]]
+unset DOCKER_CONTEXT
+docker_local=(docker --host "$endpoint")
+# Isolate inherited PostgreSQL settings in this child shell.
+for name in ${!PG@}; do unset "$name"; done
+unset ES105_DISPOSABLE_ONLY ES105_REQUIRE_PG
+cid=$("${docker_local[@]}" run --rm -d \
   -e POSTGRES_USER=es105 -e POSTGRES_PASSWORD=es105_demo_only \
-  -e POSTGRES_DB=es105_test -p 127.0.0.1:55432:5432 postgres:16
-docker exec go-es-labels-pg pg_isready -U es105 -d es105_test
-# Repeat pg_isready if PostgreSQL is still starting.
-export PG_URL='postgresql://es105:es105_demo_only@127.0.0.1:55432/es105_test?sslmode=disable'
+  -e POSTGRES_DB=es105_test -p 127.0.0.1::5432 postgres:16)
+[[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if ! "${docker_local[@]}" stop "$cid" >/dev/null; then
+    echo 'Fixture cleanup failed; discard this container' >&2
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mapping=$("${docker_local[@]}" port "$cid" 5432/tcp)
+[[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+port=${BASH_REMATCH[1]}
+ready=0
+for ((i=0; i<60; i++)); do
+  if "${docker_local[@]}" exec "$cid" pg_isready -h 127.0.0.1 -U es105 -d es105_test >/dev/null 2>&1 \
+    && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[[ "$ready" -eq 1 ]] || { echo 'PostgreSQL TCP readiness failed' >&2; exit 1; }
+verify_fixture() {
+  [[ $("${docker_local[@]}" inspect --format '{{.Id}} {{.State.Running}}' "$cid") == "$cid true" ]]
+  [[ $("${docker_local[@]}" port "$cid" 5432/tcp) == "$mapping" ]]
+}
+export PG_URL="postgresql://es105:es105_demo_only@127.0.0.1:$port/es105_test?sslmode=disable"
 export ES105_DISPOSABLE_ONLY=1 ES105_REQUIRE_PG=1 GOWORK=off
+verify_fixture
 go run -mod=readonly ./examples/labels-postgres
+verify_fixture
 go test -mod=readonly -race -count=1 -v ./examples/labels-postgres
-docker stop go-es-labels-pg
-unset PG_URL ES105_DISPOSABLE_ONLY ES105_REQUIRE_PG
+BASH
 ```
 
 Expected successful executable output:
