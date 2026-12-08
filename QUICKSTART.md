@@ -35,8 +35,8 @@ instance. See [CONTRIBUTING.md](CONTRIBUTING.md) for the fixture contract.
 For pure Go tests, from the module directory:
 
 ```sh
-go test -short ./...
-go vet ./...
+env -u PG_URL -u ES105_DISPOSABLE_ONLY -u ES105_REQUIRE_PG go test -mod=readonly -count=1 ./...
+go vet -mod=readonly ./...
 ```
 
 ## 2. Define the domain
@@ -171,19 +171,48 @@ need their own receipt-only path with current authorization/version fences.
 These commands run against a fresh, dedicated local container. The password
 is a disposable fixture value only. The repository's test fixture creates,
 resets and drops its own tables, so **never reuse an existing database**.
-Run in the released source directory from step 1.
+Run the entire block in the released source directory from step 1. It requires Bash and a local Docker daemon, allocates a loopback port dynamically, and cleans up only the newly created container. Do not split the block into independent commands.
 
-```sh
-docker run --rm -d --name go-es-dx-pg \
+```bash
+bash <<'BASH'
+set -euo pipefail
+# Use a local Docker daemon (not a remote TCP/SSH context).
+unset DOCKER_HOST
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+case "$endpoint" in unix://*) ;; *) echo 'Local Unix-socket Docker required' >&2; exit 1 ;; esac
+cid=$(docker run --rm -d \
   -e POSTGRES_USER=es105 -e POSTGRES_PASSWORD=es105_demo_only \
-  -e POSTGRES_DB=es105_test -p 127.0.0.1:55432:5432 postgres:16
-docker exec go-es-dx-pg pg_isready -U es105 -d es105_test
-# Repeat pg_isready if the server is still starting.
-export PG_URL='postgresql://es105:es105_demo_only@127.0.0.1:55432/es105_test?sslmode=disable'
-export ES105_DISPOSABLE_ONLY=1 ES105_REQUIRE_PG=1
+  -e POSTGRES_DB=es105_test -p 127.0.0.1::5432 postgres:16)
+[[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if ! docker stop "$cid" >/dev/null; then
+    echo 'Fixture cleanup failed; discard this container' >&2
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+mapping=$(docker port "$cid" 5432/tcp)
+[[ "$mapping" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+port=${BASH_REMATCH[1]}
+ready=0
+for ((i=0; i<60; i++)); do
+  if docker exec "$cid" pg_isready -h 127.0.0.1 -U es105 -d es105_test >/dev/null 2>&1 \
+    && (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[[ "$ready" -eq 1 ]] || { echo 'PostgreSQL TCP readiness failed' >&2; exit 1; }
+[[ $(docker inspect --format '{{.State.Running}}' "$cid") == true ]]
+[[ $(docker port "$cid" 5432/tcp) == "$mapping" ]]
+export PG_URL="postgresql://es105:es105_demo_only@127.0.0.1:$port/es105_test?sslmode=disable"
+export ES105_DISPOSABLE_ONLY=1 ES105_REQUIRE_PG=1 GOWORK=off
 go test -mod=readonly -race -count=1 -v -run '^TestESGO01j_(TypedAggregateAppendInCallerOwnedTransaction|FailedReceiptRollsBackEventsAndPendingCanDiscard|CASAndEmptyCommandGuards)$' .
-docker stop go-es-dx-pg
-unset PG_URL ES105_DISPOSABLE_ONLY ES105_REQUIRE_PG
+BASH
 ```
 
 The existing [transaction integration tests](typed_integration_pg_test.go)
