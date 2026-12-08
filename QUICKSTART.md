@@ -7,20 +7,23 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-These instructions describe the v0.3.0 candidate. The published version is v0.2.0.
-Use the v0.3.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
-are verified. Until then, use v0.2.0 and its versioned documentation.
+These instructions describe the v0.4.0 candidate. The published version is v0.3.0.
+Use the v0.4.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified. Until then, install v0.3.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.3.0/QUICKSTART.md) (seven migrations), not these candidate steps.
 
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.3.0
+go get github.com/stovecad/go-event-sourcing@v0.4.0
 ```
 
-For a new database, the application explicitly applies all eight numbered
-migrations in order. No additional migration is required when upgrading from v0.2.0. For upgrades from v0.1.x, preserve the existing six and
-apply additive 0007 exactly once; follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md)
-before activating new historical seed workers.
+For a fresh v0.4.0 database, the application explicitly applies all eight numbered
+migrations in order. When upgrading from v0.2.0 or v0.3.0, verify the seven recorded
+checksums and apply additive 0008 exactly once before opt-in integration mapping,
+even for a zero-output mapper. Legacy append remains compatible without 0008.
+For upgrades from v0.1.x, preserve the existing six and apply additive 0007 exactly once;
+follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md) before activating
+new historical seed workers. Then follow the [0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md). No historical backfill; old writers omit integration intents.
 Use `es.MigrationSQL(name)` to retrieve the exact bytes (see the
 [ordered migration list](API.md#migration-distribution)); execute them using
 your own migration runner and record their applied versions. The library
@@ -28,10 +31,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the v0.3.0 source separately after publication:
+tests below, check out the v0.4.0 source separately after verified publication:
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.4.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -242,7 +245,7 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example was introduced in v0.1.1 and is included in the v0.3.0 candidate. Use the same
+The example was introduced in v0.1.1 and is included in the v0.4.0 candidate. Use the same
 versioned checkout from step 1 (eight migrations including integration-event 0008); do not mix the
 current guide with older migration inventory.
 
@@ -254,7 +257,7 @@ production authorization, receipt resolution or external-effect delivery.
 
 Use [estest](estest/README.md) for aggregate behavior and [handler recipes](estest/HANDLER_TESTING_CONTRACT.md) for projection functions and reactor intent logic. These database-free tests do not simulate commits, checkpoints, claims or provider execution.
 
-For integration tests against a real database, use the v0.3.0 candidate's [pgtest fixture](estest/pgtest/README.md). In an application test file:
+For integration tests against a real database, use the [pgtest fixture](estest/pgtest/README.md). In an application test file:
 
 ```go
 package integration_test
@@ -285,7 +288,8 @@ as the setup/cleanup pattern, replacing the example's Go commands with your
 test command in the owned container block. Use a process-wide test timeout.
 Missing PG_URL skips only outside the required lane; invalid configuration fails.
 
-Each fixture applies all eight embedded migrations to a unique owned schema.
+Each v0.4.0 fixture applies all eight embedded migrations to a unique owned schema.
+The v0.3.0 fixture applies seven; use documentation matching your module version.
 The fixture-owned pool allows four connections plus one independent setup/cleanup
 connection. Do not close or reconfigure the pool; join workers, end transactions,
 close rows and release borrowers. Register bounded application-owned DDL cleanup
@@ -293,5 +297,7 @@ after Open. A drain/ownership/cleanup failure retains or requires discarding the
 disposable instance, not forced Close or destructive recovery.
 
 ## 7. Next steps
+
+To opt into integration events, see the [API contract](API.md#integration-events-opt-in) and [0008 upgrade/rollback guide](INTEGRATION_EVENTS_UPGRADE.md). Keep the existing caller-owned authorization, command fence, receipt and transaction. Roll back the entire transaction on any error, acknowledge only after physical COMMIT, and recover original committed messages rather than remapping after an uncertain outcome. Integration intents are not transport delivery.
 
 See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the synthetic example in [examples/labels](examples/labels).

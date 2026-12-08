@@ -1,6 +1,6 @@
 # Go Event Sourcing v0.3.0 — Testing & Developer Experience
 
-Release notes candidate. This version is not published yet.
+Published on 2026-12-08: [v0.3.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.3.0). These notes describe the historical seven-migration release; use its [tagged documentation](https://github.com/stovecad/go-event-sourcing/tree/v0.3.0).
 
 ## What's new
 
@@ -33,13 +33,13 @@ dead letters. See the [testing guide](estest/README.md),
   v0.1.x, follow the existing [migration 0007 upgrade and rollback guide](REACTOR_SEED_UPGRADE.md).
 - No discovery performance research or experimental algorithms in this release.
 
-Once the tag and module are published and verified:
+Install the published module:
 
 ```sh
 go get github.com/stovecad/go-event-sourcing@v0.3.0
 ```
 
-Until then use [v0.2.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.2.0).
+For the later integration-event migration, see the documentation of the version you intend to install; 0008 is not part of v0.3.0.
 
 ## Important test boundaries
 
@@ -60,7 +60,7 @@ production migration tracking and external-effect idempotency.
 
 ## Qualification
 
-DX-02B and DX-02C were independently accepted and merged. The final
-documentation candidate, exact master release commit, tag and public
-module acquisition are separate release gates. See [changelog](CHANGELOG.md)
+DX-02B and DX-02C were independently accepted and merged. Final
+release qualification, tag/publication and public module acquisition
+were completed for v0.3.0. See [changelog](CHANGELOG.md)
 and [release tracking issue #22](https://github.com/stovecad/go-event-sourcing/issues/22).
