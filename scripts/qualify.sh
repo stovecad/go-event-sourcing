@@ -14,7 +14,7 @@ locks() {
   cmp go.sum "$scratch/go.sum"
 }
 migrations() {
-  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 7
+  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 8
   while read -r expected file; do
     test "$(git hash-object -- "$file")" = "$expected"
   done <<'MIGRATIONS'
@@ -25,8 +25,10 @@ e8146e112af5ca75a87c8009ab61b9252ed5156a  migrations/0003_projection_generations
 3245d84a9463e13afb31ad7d48e301988d92164c  migrations/0005_reactor_seed_scan.sql
 7b0c047a233657b079926ae59889e26ff46b99be  migrations/0006_reactor_inflight_lease_idx.sql
 a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72  migrations/0007_reactor_seed_pass_ceiling.sql
+05cca4736dae686ae78825370e81b3c19fcd22b8  migrations/0008_integration_events.sql
 MIGRATIONS
   echo "ES_OSS_MIGRATIONS_7_OF_7 PASS"
+  echo "ES_OSS_MIGRATION_0008 PASS"
 }
 migrations
 format="$(gofmt -l .)"
@@ -44,7 +46,23 @@ echo "ES_OSS_ESTEST_PURE_RACE PASS"
 test "${ES105_DISPOSABLE_ONLY:-}" = 1
 test "${ES105_REQUIRE_PG:-}" = 1
 test -n "${PG_URL:-}"
+# Build an actual old public-module consumer independently, offline after
+# verified acquisition, not a copy of the new library's legacy method.
+mkdir "$scratch/legacy-consumer"
+(
+  cd "$scratch/legacy-consumer"
+  go mod init example.invalid/es-legacy-consumer
+  go mod edit -require=github.com/stovecad/go-event-sourcing@v0.3.0
+  cp "$root/go.sum" .
+  printf '%s\n' 'github.com/stovecad/go-event-sourcing v0.3.0 h1:vsTj+CsUQ85+BBwFpXfyIltwJxcb7qjv70zAnoSYY1Y=' 'github.com/stovecad/go-event-sourcing v0.3.0/go.mod h1:Dc4EerMEMgVNhLilvOlP/mvjBjpU9Ib6y/+KemPlRDo=' >> go.sum
+  cp "$root/scripts/bc02-legacy-consumer.go.txt" main.go
+  GOFLAGS= go mod tidy
+  go build -mod=readonly -race -o "$scratch/bc02-legacy" .
+  go version -m "$scratch/bc02-legacy" | grep -F 'github.com/stovecad/go-event-sourcing' | grep -F 'v0.3.0' | grep -F 'h1:vsTj+CsUQ85+BBwFpXfyIltwJxcb7qjv70zAnoSYY1Y='
+)
+export ES_BC02_LEGACY_BIN="$scratch/bc02-legacy"
 go test -mod=readonly -count=1 -race -timeout=18m -v ./... | tee "$scratch/pg-race.log"
+grep -F 'BC02_PINNED_V030_WRITER_READER PASS' "$scratch/pg-race.log"
 # Exact existing optional diagnostics; reject missing, extra or new skipped tests.
 cat > "$scratch/expected-skips" <<'SKIPS'
 TestESGO01n_OptionalLargeExplainAnalyzeBenchmarks
@@ -99,6 +117,7 @@ func TestEmbeddedMigrations(t *testing.T) {
     "0005_reactor_seed_scan.sql": "3245d84a9463e13afb31ad7d48e301988d92164c",
     "0006_reactor_inflight_lease_idx.sql": "7b0c047a233657b079926ae59889e26ff46b99be",
     "0007_reactor_seed_pass_ceiling.sql": "a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72",
+    "0008_integration_events.sql": "05cca4736dae686ae78825370e81b3c19fcd22b8",
   }
   for name, expected := range want {
     b, err := es.MigrationSQL(name)
