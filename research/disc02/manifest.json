@@ -1,0 +1,137 @@
+{
+  "baseline": "e9072a5d3a799c355de1d9be16598c84127d8f93",
+  "prototype": "a6ee226ff30a52582b29b597790d1f1d2977e196",
+  "seed": 20261208,
+  "cells": [
+    {
+      "id": "C0",
+      "history": 10000,
+      "live": 1000,
+      "subs": 1,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C1",
+      "history": 10000,
+      "live": 1000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C2",
+      "history": 100000,
+      "live": 1000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C3a",
+      "history": 100000,
+      "live": 1000,
+      "subs": 1,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C3b",
+      "history": 1000000,
+      "live": 1000,
+      "subs": 1,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C4",
+      "history": 10000,
+      "live": 10000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C5",
+      "history": 10000,
+      "live": 1000,
+      "subs": 32,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C6",
+      "history": 10000,
+      "live": 1000,
+      "subs": 8,
+      "match": 10,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C7",
+      "history": 10000,
+      "live": 1000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 9,
+      "writers": 4,
+      "workers": 4
+    },
+    {
+      "id": "C8",
+      "history": 10000,
+      "live": 1000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 9,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C9",
+      "history": 10000,
+      "live": 1000,
+      "subs": 1,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C10a",
+      "history": 10000,
+      "live": 7500,
+      "subs": 8,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    },
+    {
+      "id": "C10b",
+      "history": 10000,
+      "live": 10000,
+      "subs": 8,
+      "match": 100,
+      "tenants": 1,
+      "writers": 1,
+      "workers": 1
+    }
+  ]
+}
