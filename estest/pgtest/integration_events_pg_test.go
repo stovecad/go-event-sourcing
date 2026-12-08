@@ -140,17 +140,24 @@ func TestBC02AtomicMappingAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tx := bc01Begin(t, c, p)
-	defer tx.Rollback(c)
 	calls := 0
 	mapping := bc02Map("context-a", &calls)
-	foreignRoot := bc02Root(t, storeFor(t))
-	if _, _, err := es.AppendAggregatePendingWithIntegrationWithinTx(c, tx, s, foreignRoot, bc02Meta("first"), mapping); !errors.Is(err, es.ErrInvalidEvent) {
-		t.Fatal("root registry mismatch")
+	for _, invalid := range []struct {
+		root *es.AggregateRoot[[]string]
+		err  error
+	}{
+		{bc02Root(t, storeFor(t)), es.ErrInvalidEvent},
+		{bc02Root(t, s), es.ErrNoPendingEvents},
+	} {
+		tx := bc01Begin(t, c, p)
+		defer tx.Rollback(c)
+		domain, messages, err := es.AppendAggregatePendingWithIntegrationWithinTx(c, tx, s, invalid.root, bc02Meta("first"), mapping)
+		if domain != nil || messages != nil || !errors.Is(err, invalid.err) || tx.Rollback(c) != nil {
+			t.Fatal("typed root guard and caller rollback")
+		}
 	}
-	if _, _, err := es.AppendAggregatePendingWithIntegrationWithinTx(c, tx, s, bc02Root(t, s), bc02Meta("first"), mapping); !errors.Is(err, es.ErrNoPendingEvents) {
-		t.Fatal("no pending sentinel")
-	}
+	tx := bc01Begin(t, c, p)
+	defer tx.Rollback(c)
 	stored, messages, err := es.AppendAggregatePendingWithIntegrationWithinTx(c, tx, s, root, bc02Meta("first"), mapping)
 	if err != nil || len(stored) != 3 || len(messages) != 3 || calls != 3 || root.Version() != 0 || len(root.PendingEvents()) != 3 {
 		t.Fatalf("typed append: %d %d %v", len(stored), len(messages), err)
@@ -281,7 +288,7 @@ func bc02FixtureDDL(t *testing.T, c context.Context, p *pgxpool.Pool) {
 		INSERT INTO ` + schema + `.es_integration_events VALUES(NEW.source_event_id,NEW.integration_ordinal,NEW.producer_context,'existing',1,convert_to('{}','UTF8'));
 	END IF;
 	RETURN NEW;
-	END $$;`
+	END; $$;`
 	if _, err := p.Exec(c, sql); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +322,13 @@ func TestBC02AtomicRollback(t *testing.T) {
 	if bc02Receipt(c, tx, s, "receipt-fail", 0) != nil || tx.Commit(c) != nil {
 		t.Fatal("existing receipt setup")
 	}
-	for i, kind := range []string{"mapper", "insert", "duplicate", "receipt-fail", "cas"} {
+	noop := bc01Begin(t, c, p)
+	defer noop.Rollback(c)
+	none, err := bc02Recover(c, noop, "receipt-fail", "actor", "receipt-fail", 0)
+	if err != nil || len(none) != 0 || noop.Commit(c) != nil {
+		t.Fatal("receipt-only no-op recovery")
+	}
+	for i, kind := range []string{"mapper", "invalid-output", "insert", "duplicate", "receipt-fail", "cas"} {
 		tx := bc01Begin(t, c, p)
 		defer tx.Rollback(c)
 		if _, err := tx.Exec(c, "INSERT INTO bc02_authority VALUES($1)", i); err != nil {
@@ -328,6 +341,9 @@ func TestBC02AtomicRollback(t *testing.T) {
 				return nil, errors.New("private mapper failure")
 			}
 			first := es.IntegrationEvent{Type: "ok", SchemaVersion: 1, Payload: json.RawMessage("{}")}
+			if kind == "invalid-output" && calls == 2 {
+				first.Payload = json.RawMessage{'"', 0xff, '"'}
+			}
 			if kind == "insert" {
 				return []es.IntegrationEvent{first, {Type: "reject", SchemaVersion: 1, Payload: json.RawMessage("{}")}}, nil
 			}
@@ -342,7 +358,7 @@ func TestBC02AtomicRollback(t *testing.T) {
 		}
 		stored, messages, err := s.AppendWithIntegrationWithinTx(c, tx, key, expected, bc02Meta(kind), bc02Events(t, "one", "many"), mapping)
 		switch kind {
-		case "mapper":
+		case "mapper", "invalid-output":
 			var tentative, children int
 			if err != es.ErrInvalidEvent || calls != 2 || tx.QueryRow(c, "SELECT (SELECT count(*) FROM es_stored_events),(SELECT count(*) FROM es_integration_events)").Scan(&tentative, &children) != nil || tentative != 2 || children != 0 {
 				t.Fatal("healthy transaction after mapper failure")

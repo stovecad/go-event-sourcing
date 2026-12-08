@@ -73,3 +73,5 @@ projector page/checkpoint rollback/competing workers/generation isolation,
 reactor committed claim/retry/stable intent key/renew/fence/DLQ. The fake
 intent port records requests, not provider execution. No exactly-once,
 network fault injection or production deployment guarantee.
+
+Full required qualification (`scripts/qualify.sh`) additionally builds an isolated consumer pinned to public v0.3.0 from verified cached module bytes, then passes its executable to the BC02 upgrade test. A direct optional local PG run without `ES_BC02_LEGACY_BIN` exercises the legacy method but reports the pinned binary check NOT_RUN; required PG qualification fails if it is absent. The CI acquisition step fetches the exact pin before offline qualification.

@@ -343,13 +343,28 @@ func TestBC02SourceCountBoundary(t *testing.T) {
 	for i := range events {
 		events[i] = e
 	}
-	if domain, mapped, err := s.AppendWithIntegrationWithinTx(c, tx, key, 0, bc02Meta("too-many"), events, mapping); domain != nil || mapped != nil || !errors.Is(err, es.ErrInvalidEvent) || calls != 0 {
+	if domain, mapped, err := s.AppendWithIntegrationWithinTx(c, tx, key, 0, bc02Meta("too-many"), events, mapping); domain != nil || mapped != nil || !errors.Is(err, es.ErrInvalidEvent) || calls != 0 || tx.Rollback(c) != nil {
 		t.Fatal("source count overflow")
 	}
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
 	domain, mapped, err := s.AppendWithIntegrationWithinTx(c, tx, key, 0, bc02Meta("max"), events[:256], mapping)
 	if err != nil || len(domain) != 256 || len(mapped) != 0 || calls != 256 || tx.Rollback(c) != nil {
 		t.Fatal("source count boundary")
 	}
 	bc02CheckCounts(t, c, r, 0, 0, 0)
+	zero := bc01Begin(t, c, p)
+	defer zero.Rollback(c)
+	domain, mapped, err = s.AppendWithIntegrationWithinTx(c, zero, key, 0, bc02Meta("zero-output"), events[:1], mapping)
+	if err != nil || len(domain) != 1 || len(mapped) != 0 || bc02Receipt(c, zero, s, "zero-output", 0) != nil || zero.Commit(c) != nil {
+		t.Fatal("valid zero-output command commit")
+	}
+	bc02CheckCounts(t, c, r, 1, 1, 0)
+	read := bc01Begin(t, c, p)
+	defer read.Rollback(c)
+	mapped, err = bc02Recover(c, read, "zero-output", "actor", "zero-output", 0)
+	if err != nil || len(mapped) != 0 || read.Commit(c) != nil {
+		t.Fatal("zero-output receipt recovery")
+	}
 	t.Log("BC02_SOURCE_COUNT_BOUNDARY PASS")
 }

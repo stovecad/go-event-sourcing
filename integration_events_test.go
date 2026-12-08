@@ -58,11 +58,14 @@ func TestIntegrationMappingBounds(t *testing.T) {
 		{Type: "a\x00b", SchemaVersion: 1, Payload: valid.Payload},
 		{Type: string([]byte{0xff}), SchemaVersion: 1, Payload: valid.Payload},
 		{Type: "public", SchemaVersion: 0, Payload: valid.Payload},
-		{Type: "public", SchemaVersion: int(int64(math.MaxInt32) + 1), Payload: valid.Payload},
 		{Type: "public", SchemaVersion: 1, Payload: nil},
 		{Type: "public", SchemaVersion: 1, Payload: json.RawMessage("{")},
 		{Type: "public", SchemaVersion: 1, Payload: json.RawMessage{'"', 0xff, '"'}},
 		{Type: "public", SchemaVersion: 1, Payload: integrationPayload(maxIntegrationPayloadBytes + 1)},
+	}
+	tooHigh := int64(math.MaxInt32) + 1
+	if int64(int(tooHigh)) == tooHigh {
+		invalid = append(invalid, IntegrationEvent{Type: "public", SchemaVersion: int(tooHigh), Payload: valid.Payload})
 	}
 	for i, item := range invalid {
 		mapping := IntegrationMapping{ProducerContext: "ctx", Map: func(EventEnvelope) ([]IntegrationEvent, error) {
