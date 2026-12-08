@@ -350,7 +350,9 @@ func TestPublicReactorClaimRetryLeaseAndFence(t *testing.T) {
 	dead := r
 	dead.Name = "dead-notice"
 	dead.MaxAttempts = 1
-	dead.HandleDelivery = func(context.Context, es.EventEnvelope, es.ReactorDelivery) error { return errors.New("synthetic failure") }
+	dead.HandleDelivery = func(context.Context, es.EventEnvelope, es.ReactorDelivery) error {
+		return errors.New("synthetic failure")
+	}
 	rep, err = dead.TickOnce(c, p)
 	if err != nil || !rep.DeadLettered || count(t, c, reader, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor='dead-notice' AND status='dead' AND attempts=1 AND lease_token IS NULL") != 1 {
 		t.Fatal("DLQ")

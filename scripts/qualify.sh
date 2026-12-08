@@ -30,7 +30,7 @@ MIGRATIONS
 }
 migrations
 format="$(gofmt -l .)"
-test -z "$format" || { printf '%s\n' "$format"; gofmt -d estest/pgtest/*.go; exit 1; }
+test -z "$format" || { printf '%s\n' "$format"; exit 1; }
 go mod verify
 go list -mod=readonly -m all
 locks
