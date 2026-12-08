@@ -56,6 +56,11 @@ example="$(go run -mod=readonly ./examples/labels)"
 printf '%s\n' "$example"
 test "$example" = 'staged labels: [example]; pending events: 1'
 echo "ES_OSS_LABELS_EXAMPLE PASS"
+# Run the PostgreSQL CLI itself (in addition to the race-enabled package tests).
+pg_example="$(go run -mod=readonly -race ./examples/labels-postgres)"
+printf '%s\n' "$pg_example"
+test "$pg_example" = 'committed version: 1; replayed labels: [example]; receipt: 1; outbox: 1'
+echo "ES_OSS_LABELS_POSTGRES_EXAMPLE PASS"
 # Independent consumer: separate go.mod and working directory, no parent workspace.
 mkdir "$scratch/consumer" "$scratch/library"
 # Copy the standalone module outside its original tree; no sibling source dependency.
