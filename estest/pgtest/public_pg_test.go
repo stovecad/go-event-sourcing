@@ -136,8 +136,8 @@ func TestPublicStoreAndIsolation(t *testing.T) {
 	}
 	for q, want := range map[string]int{
 		"SELECT count(*) FROM es_receipts WHERE command_id='first' AND actor_id='actor' AND digest='first' AND original_expected_version=0 AND outcome='{\"ok\":true}'::jsonb": 1,
-		"SELECT count(*) FROM es_outbox o JOIN es_stored_events e USING(event_id) WHERE e.command_id='first' AND o.attempts=0 AND NOT o.delivered": 2,
-		"SELECT count(*) FROM es_stream_heads WHERE head_version=2": 1,
+		"SELECT count(*) FROM es_outbox o JOIN es_stored_events e USING(event_id) WHERE e.command_id='first' AND o.attempts=0 AND NOT o.delivered":                             2,
+		"SELECT count(*) FROM es_stream_heads WHERE head_version=2":                                                                                                            1,
 	} {
 		if count(t, c, reader, q) != want {
 			t.Fatal("durable receipt/outbox/head")
