@@ -1,0 +1,50 @@
+# pgtest — real PostgreSQL test fixture
+
+Use an explicitly disposable local PostgreSQL 16 instance, database es105_test,
+role es105, and set PG_URL, ES105_DISPOSABLE_ONLY=1 and ES105_REQUIRE_PG=1
+in the required integration-test lane. See the disposable Docker setup in
+[the PostgreSQL example](../../examples/labels-postgres/README.md).
+Never point this helper at a production/shared instance. Missing PG_URL
+skips only outside the required lane. Invalid/unsafe configuration fails.
+
+```go
+func TestMyIntegration(t *testing.T) {
+    pool := pgtest.Open(t)
+    // Use actual es.Store, es.Projector, es.Reactor and caller-owned tx.
+    // Join workers, close rows and release all borrowed resources.
+}
+```
+
+The fixture applies the exact seven embedded migrations in a random owned
+schema. No production DDL, migration tracking, replay/dispatch/persistence
+wrapper or provider is supplied. The pool is fixture-owned (max 4
+connections plus one independent setup/cleanup connection per fixture).
+Do not Close it, modify its configuration/search_path/role/application_name,
+or leak resources. Caller manages application DDL, context and worker
+lifetime; obtain current_schema(), sanitize identifiers and register
+bounded application RESTRICT cleanup AFTER Open. Each fixture has an
+independent pool; parallel fixtures add their connection budgets.
+
+Setup context 15s plus at most 2s rollback and 2s connection close. Cleanup
+uses one 8s wait/DDL context (3s maximum Close wait), plus bounded rollback
+and connection close (2s each). Timeout is NOT cancellation of Close.
+A blocked Close goroutine may remain until the borrower releases. Test
+fails with safe schema ID and retains schema; discard dedicated database
+after process exit if cleanup failed. Only known tables are removed in
+reverse dependency order under marker/role and tagged-session checks,
+RESTRICT in one transaction; unknown objects roll back teardown. No
+backend termination or privilege elevation. Setup marker is independent
+random identity, registered cleanup before setup commit; unknown outcome
+resolved through independent guarded connection, collision not adopted.
+These controls assume a cooperative caller and dedicated disposable
+instance, not a security boundary against code that can issue arbitrary SQL.
+
+Run from checkout:
+```sh
+ES105_REQUIRE_PG=1 go test -mod=readonly -race -count=1 -timeout=3m -v ./estest/pgtest
+```
+See external package tests for actual Store append/receipt/outbox/CAS,
+projector page/checkpoint rollback/competing workers/generation isolation,
+reactor committed claim/retry/stable intent key/renew/fence/DLQ. The fake
+intent port records requests, not provider execution. No exactly-once,
+network fault injection or production deployment guarantee.
