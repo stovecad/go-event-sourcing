@@ -14,6 +14,9 @@ import (
 // Use QueryEventsPageBudgetedWithinTx for explicit byte/time limits.
 const MaxEventQueryPageEvents = 128
 
+// MaxEventQueryEventTypes caps filter entries (including repeated names).
+const MaxEventQueryEventTypes = 32
+
 // EventQueryCursor is a position in deterministic aggregate-key order,
 // NOT an event commit-order cursor. EventID and server timestamps are never
 // used to paginate across streams. Callers must not use this as a realtime
@@ -30,7 +33,8 @@ type EventQueryCursor struct {
 
 // EventQueryFilter selects immutable stored events in one trusted organization.
 // Empty aggregate type means all types; AggregateID requires AggregateType.
-// Empty EventTypes selects every event type. Zero min/max means unbounded;
+// Empty EventTypes selects every event type. At most MaxEventQueryEventTypes
+// entries are allowed, each nonempty and at most 128 bytes. Zero min/max means unbounded;
 // the limits apply independently to each aggregate's stream version.
 // After must be a cursor returned by the SAME query/filter in the same
 // stable read transaction. A changed filter fingerprint is rejected, but
@@ -86,7 +90,7 @@ func validEventQueryFilter(q EventQueryFilter) bool {
 		(q.MaxSchemaVersion > 0 && q.MinSchemaVersion > q.MaxSchemaVersion) ||
 		q.MinStreamVersion < 0 || q.MaxStreamVersion < 0 ||
 		(q.MaxStreamVersion > 0 && q.MinStreamVersion > q.MaxStreamVersion) ||
-		q.Limit < 1 || q.Limit > MaxEventQueryPageEvents || len(q.EventTypes) > 32 {
+		q.Limit < 1 || q.Limit > MaxEventQueryPageEvents || len(q.EventTypes) > MaxEventQueryEventTypes {
 		return false
 	}
 	for _, typ := range q.EventTypes {

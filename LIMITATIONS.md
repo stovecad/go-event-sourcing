@@ -10,3 +10,7 @@ This initial library is not a complete production platform or a claim of full fe
 - CLI is read-only, not an authorization or audit service. Use least-privilege credentials.
 - Backup/PITR, live retention, migration rollback policy, workload limits and operational SLOs belong to deployment qualification.
 - Three historical internal protocol namespaces are preserved byte-exact for mixed-version advisory locking, reactor effect identity and snapshot checksums. They are compatibility identifiers, not secrets; renaming them would require a separate compatibility migration.
+
+### JSONB representation
+
+PostgreSQL JSONB can reorder keys, collapse duplicate object keys and normalize numeric spellings. The original append output is preserved for AcceptCommitted, but replay consumes stored JSONB. Domain validators/codecs/reducers must be invariant to that representation (or reject ambiguous/noncanonical inputs before recording). Do not infer byte-identical round trips or normalize through float64. Large integers require exact typed decoding or json.Number. Representation-sensitive callbacks can produce different working and replayed states; this is not a transaction failure or an automatic normalization contract.
