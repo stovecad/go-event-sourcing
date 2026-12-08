@@ -123,9 +123,18 @@ func TestBC01StoreMigrationScope(t *testing.T) {
 	if _, err := lock.Exec(c, "LOCK TABLE es_stored_events IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := lock.Exec(c, "ALTER TABLE es_stored_events ADD COLUMN bc01_rollback_guard integer"); err != nil {
+		t.Fatal(err)
+	}
 	bc01History(t, c, s, b, "B", "B-commit")
+	if count(t, c, rb, "SELECT count(*) FROM information_schema.columns WHERE table_schema IN ($1,$2) AND table_name='es_stored_events' AND column_name='bc01_rollback_guard'", sa, sb) != 0 {
+		t.Fatal("uncommitted DDL visible outside migration transaction")
+	}
 	if err := lock.Rollback(c); err != nil {
 		t.Fatal(err)
+	}
+	if count(t, c, ra, "SELECT count(*) FROM information_schema.columns WHERE table_schema IN ($1,$2) AND table_name='es_stored_events' AND column_name='bc01_rollback_guard'", sa, sb) != 0 {
+		t.Fatal("migration rollback leaked DDL")
 	}
 	t.Log("BC01_STORE_MIGRATIONS_ROW_LOCKS PASS")
 }
@@ -220,6 +229,15 @@ func TestBC01ProjectorGenerationScope(t *testing.T) {
 	}
 	activate(a, 0, 1)
 	activate(b, 0, 2)
+	// A new context-qualified name keeps the historical lock protocol and
+	// allows an independent B cutover on the same tenant/type.
+	qualified := makeProjector(3)
+	qualified.Name = "context-b:bc01-view"
+	if n, err := qualified.ProjectStreamPage(c, b, key, 1); err != nil || n != 1 {
+		t.Fatal("context-qualified projection")
+	}
+	qualifiedScope := scope
+	qualifiedScope.Projector = qualified.Name
 	tx := bc01Begin(t, c, a)
 	defer tx.Rollback(c)
 	if err := gs.ActivateWithinTx(c, tx, scope, 1, 2); err != nil {
@@ -236,8 +254,22 @@ func TestBC01ProjectorGenerationScope(t *testing.T) {
 	if err := gs.ActivateWithinTx(c, other, scope, 2, 1); !bc01SQLState(err, "55P03") {
 		t.Fatalf("expected existing shared advisory namespace: %v", err)
 	}
-	if other.Rollback(c) != nil || tx.Rollback(c) != nil {
-		t.Fatal("cutover rollback")
+	if other.Rollback(c) != nil {
+		t.Fatal("blocked cutover rollback")
+	}
+	independent := bc01Begin(t, c, b)
+	defer independent.Rollback(c)
+	if _, err := independent.Exec(c, "SET LOCAL lock_timeout='100ms'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gs.ActivateWithinTx(c, independent, qualifiedScope, 0, 3); err != nil {
+		t.Fatalf("context-qualified cutover was not independent: %v", err)
+	}
+	if err := independent.Commit(c); err != nil {
+		t.Fatal(err)
+	}
+	if tx.Rollback(c) != nil {
+		t.Fatal("A cutover rollback")
 	}
 	active(a, 1)
 	active(b, 2)
@@ -249,6 +281,7 @@ func TestBC01ProjectorGenerationScope(t *testing.T) {
 	active(b, 1)
 	t.Log("BC01_PROJECTION_GENERATIONS PASS")
 	t.Log("BC01_ADVISORY_SHARED_NAMESPACE OBSERVED")
+	t.Log("BC01_CONTEXT_QUALIFIED_CUTOVER PASS")
 }
 
 func TestBC01ReactorScope(t *testing.T) {
@@ -413,6 +446,9 @@ func TestBC01SessionRouting(t *testing.T) {
 	// Wrong but valid schema is not rejected by a schema-unaware Store.
 	local(pgx.Identifier{sb}.Sanitize()+", pg_catalog", []string{"B"}, "")
 	local("pg_catalog", nil, "42P01")
+	// PostgreSQL skips nonexistent path entries; a fallback to a real
+	// context is not fail-closed. The safe contract excludes fallback.
+	local(pgx.Identifier{sa + "_missing"}.Sanitize()+", "+pgx.Identifier{sb}.Sanitize()+", pg_catalog", []string{"B"}, "")
 	local(pgx.Identifier{sb + ", invalid; name"}.Sanitize()+", pg_catalog", nil, "42P01")
 	local("\"unterminated", nil, "22023")
 	local(pgx.Identifier{sa}.Sanitize()+", pg_catalog", []string{"A"}, "")
