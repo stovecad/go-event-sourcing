@@ -35,6 +35,7 @@ The external-package test exercises typed registration, upcast replay, independe
 - `0004_reactors.sql`
 - `0005_reactor_seed_scan.sql`
 - `0006_reactor_inflight_lease_idx.sql`
+- `0007_reactor_seed_pass_ceiling.sql` (see [reactor seeding upgrade](REACTOR_SEED_UPGRADE.md))
 
 Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be modified by the caller without affecting subsequent calls. No migration is executed, no connection is opened, and no migration ledger is maintained by the library. Keep ordered migrations, transaction boundaries and checksums in your application-controlled tooling.
 

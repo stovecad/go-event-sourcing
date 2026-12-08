@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql
+//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql migrations/0007_reactor_seed_pass_ceiling.sql
 var schemaFS embed.FS
 
 const testDBName = "es105_test"
@@ -145,6 +145,13 @@ func createTestSchema(ctx context.Context, p *pgxpool.Pool) error {
 		if _, err = p.Exec(ctx, statement); err != nil {
 			return err
 		}
+	}
+	passMigration, err := schemaFS.ReadFile("migrations/0007_reactor_seed_pass_ceiling.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := p.Exec(ctx, string(passMigration)); err != nil {
+		return err
 	}
 	return nil
 }

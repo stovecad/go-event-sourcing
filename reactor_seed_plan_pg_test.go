@@ -120,10 +120,11 @@ func esSeedDescribe(t *testing.T, size int, phase, mode string, plan esSeedExpla
 func esSeedExplainDirect(t *testing.T, pool *pgxpool.Pool, count int, phase, sqlKind, query string) {
 	t.Helper()
 	var raw []byte
-	err := pool.QueryRow(ctx,
-		"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,
-		"org_A", int64(count/2), maxReactorSeedScanEvents,
-		"seed-plan-worker").Scan(&raw)
+	args := []any{"org_A", int64(count / 2), maxReactorSeedScanEvents, "seed-plan-worker"}
+	if query == reactorSeedPageQuery {
+		args = append(args, int64(count))
+	}
+	err := pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, args...).Scan(&raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +146,11 @@ func esSeedExplainPrepared(t *testing.T, pool *pgxpool.Pool, count int, phase, s
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	_, err = conn.Exec(ctx,
-		"PREPARE es_seed_diag(text,bigint,integer,text) AS "+query)
+	signature := "text,bigint,integer,text"
+	if query == reactorSeedPageQuery {
+		signature += ",bigint"
+	}
+	_, err = conn.Exec(ctx, "PREPARE es_seed_diag("+signature+") AS "+query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,9 +161,11 @@ func esSeedExplainPrepared(t *testing.T, pool *pgxpool.Pool, count int, phase, s
 		if _, err := conn.Exec(ctx, "SET plan_cache_mode = "+mode); err != nil {
 			t.Fatal(err)
 		}
-		sql := fmt.Sprintf(
-			"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE es_seed_diag('org_A',%d,%d,'seed-plan-worker')",
-			count/2, maxReactorSeedScanEvents)
+		args := fmt.Sprintf("'org_A',%d,%d,'seed-plan-worker'", count/2, maxReactorSeedScanEvents)
+		if query == reactorSeedPageQuery {
+			args += fmt.Sprintf(",%d", count)
+		}
+		sql := "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE es_seed_diag(" + args + ")"
 		var raw []byte
 		if err := conn.QueryRow(ctx, sql).Scan(&raw); err != nil {
 			t.Fatal(err)
