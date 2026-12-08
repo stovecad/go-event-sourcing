@@ -1,4 +1,6 @@
-# estest — aggregate command tests
+# estest — application testing
+
+## Aggregate command tests
 
 Pure Go test helpers over the library's actual public aggregate API. No new
 dependencies, database, service or network access at test runtime. Use a
@@ -72,3 +74,11 @@ This tests domain behavior only. Real CAS, physical COMMIT, durable
 receipts/outbox, authorization, bounded SQL replay and external effects
 require the existing real PostgreSQL integration paths; estest does not
 simulate any of them.
+
+## Projection and reactor handler tests
+
+The [handler recipes](HANDLER_TESTING_CONTRACT.md) and [runnable external-package tests](handler_recipes_test.go) show how to exercise the same application-owned projection function and reactor handler with synthetic inputs and an injected intent port. No new helper API is needed. The example SQL adapter is compile-checked only and single-generation; the intent fake does not execute providers or simulate a claim.
+
+## Real PostgreSQL integration tests
+
+Use [pgtest.Open(t)](pgtest/README.md) with the real Store, Projector and Reactor APIs when a test needs durable database evidence. Available with the v0.3.0 candidate. A dedicated disposable local PG16 instance is mandatory; the fixture owns its pool and schema. See the fixture's lifecycle, connection budget and fail-closed cleanup rules before use. Pure tests and real-PG tests are complementary, not interchangeable.

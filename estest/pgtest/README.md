@@ -7,17 +7,42 @@ in the required integration-test lane. See the disposable Docker setup in
 Never point this helper at a production/shared instance. Missing PG_URL
 skips only outside the required lane. Invalid/unsafe configuration fails.
 
+Import the fixture from your application's test package (v0.3.0 candidate):
+
 ```go
+package integration_test
+
+import (
+    "context"
+    "testing"
+    "time"
+
+    "github.com/stovecad/go-event-sourcing/estest/pgtest"
+)
+
 func TestMyIntegration(t *testing.T) {
     pool := pgtest.Open(t)
+    ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    defer cancel()
+    if err := pool.Ping(ctx); err != nil {
+        t.Fatal("fixture ping failed")
+    }
     // Use actual es.Store, es.Projector, es.Reactor and caller-owned tx.
     // Join workers, close rows and release all borrowed resources.
 }
 ```
 
+For a required lane, set PG_URL to the disposable instance (loopback TCP,
+database es105_test, role es105, no caller-supplied runtime parameters),
+ES105_DISPOSABLE_ONLY=1 and ES105_REQUIRE_PG=1. The fixture checks the
+actual peer, PostgreSQL major version, database, session/current role and
+schema. The role must be able to create and remove its own fixture schema.
+Use a process-wide test timeout; never reuse the disposable password for
+a shared or production service.
+
 The fixture applies the exact seven embedded migrations in a random owned
-schema. No production DDL, migration tracking, replay/dispatch/persistence
-wrapper or provider is supplied. The pool is fixture-owned (max 4
+schema. This test-only DDL is not a production migration runner. No migration tracking,
+replay/dispatch/persistence wrapper or provider is supplied. The pool is fixture-owned (max 4
 connections plus one independent setup/cleanup connection per fixture).
 Do not Close it, modify its configuration/search_path/role/application_name,
 or leak resources. Caller manages application DDL, context and worker

@@ -1,8 +1,24 @@
 # Changelog
 
-## Unreleased — v0.2.0 candidate
+## Unreleased — v0.3.0 candidate
 
-Not yet published; use the v0.2.0 pin only after release verification.
+Developer experience release; not published yet.
+
+### Added
+
+- Runnable pure-Go projector and reactor handler testing recipes (#13), using ordinary Go tests, the application's actual domain callback and an injected intent port. No additional handler-testing API or simulated SQL guarantees.
+- `estest/pgtest.Open(t)` (#19), a real PostgreSQL 16 test fixture for a dedicated disposable local database. Applies the seven existing embedded migrations to a random owned schema, returns a fixture-owned pool, and registers guarded cleanup.
+- External-package integration tests for Store transactions/CAS/receipt/outbox, projector page/checkpoint rollback and competing workers/generation isolation, and reactor claim/retry/renewal/fencing/dead-letter behavior.
+
+### Compatibility and safety
+
+- Go 1.25.0 minimum, dependency pins, production APIs and all seven migration files unchanged from v0.2.0. No additional migration for a v0.2.0 database.
+- Pure tests prove callback behavior only; real PostgreSQL tests prove the exercised durable paths, not production deployment, provider idempotency, exactly-once delivery or real network faults. Fixture cleanup fails closed on leaks/ownership refusal; it cannot force a blocked pool Close to finish.
+- See [testing guide](estest/README.md), [handler recipes](estest/HANDLER_TESTING_CONTRACT.md), [PG fixture](estest/pgtest/README.md) and [release notes candidate](RELEASE_NOTES_v0.3.0.md). Discovery research is excluded.
+
+## v0.2.0 — 2026-12-08
+
+Published: [v0.2.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.2.0).
 
 ### Added
 
@@ -18,7 +34,7 @@ Not yet published; use the v0.2.0 pin only after release verification.
 
 - Nil Registry with otherwise valid append input returns the existing `ErrUnsupportedSchema` before SQL.
 - `AcceptCommitted` after physical COMMIT accepts exact original append-returned envelopes; JSONB readback may reorder keys, normalize number spelling and collapse duplicate keys. Domain callbacks must be representation-invariant or reject ambiguous input. Resolve uncertain outcomes using durable receipt/history; never acknowledge guessed commits.
-- Go minimum 1.25.0 and dependency pins unchanged. Seven migrations distributed explicitly. Actual PG16/race and pure-Go qualification passed for the combined functional master ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48057932347)); final release qualification and publication are separate gates. No production rollout, performance or real network-failure claim. Research discovery and later projector/reactor/PG harness DX work are excluded.
+- Go minimum 1.25.0 and dependency pins unchanged. Seven migrations distributed explicitly. Actual PG16/race and pure-Go qualification passed for the combined functional master ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48057932347)); final release CI also passed ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48061164594)). No production rollout, performance or real network-failure claim. Research discovery and later projector/reactor/PG harness DX work are excluded.
 
 ## v0.1.1 — 2026-12-08
 
