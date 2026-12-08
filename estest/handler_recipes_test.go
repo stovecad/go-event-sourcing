@@ -42,8 +42,11 @@ func labelPage(ctx context.Context, scope es.AggregateKey, prior []added, page [
 }
 
 // Compile-check the real callback boundary, without inventing pgx.Tx.
-// The application owns this illustrative read-model table and generation
-// isolation; it is not created or exercised by these pure tests.
+// This illustrative SQL adapter is single-generation only: its keys omit
+// generation. Do not reuse it unchanged for shadow rebuild or cutover.
+// Bind generation in an application-owned closure and include it in every
+// read/write/conflict key for multi-generation use. The application owns
+// the table; it is not created or exercised by these pure tests.
 func labelProjectionApply(ctx context.Context, tx pgx.Tx, scope es.AggregateKey, page []es.EventEnvelope) error {
 	var prior []added
 	err := tx.QueryRow(ctx, "SELECT labels FROM app_label_view WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3",

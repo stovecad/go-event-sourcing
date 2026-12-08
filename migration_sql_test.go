@@ -19,6 +19,7 @@ func TestMigrationSQLExactBytesAndIndependentCopies(t *testing.T) {
 		"0004_reactors.sql",
 		"0005_reactor_seed_scan.sql",
 		"0006_reactor_inflight_lease_idx.sql",
+		"0007_reactor_seed_pass_ceiling.sql",
 	} {
 		t.Run(name, func(t *testing.T) {
 			want, err := os.ReadFile(filepath.Join("migrations", name))

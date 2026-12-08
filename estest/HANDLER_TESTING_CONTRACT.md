@@ -20,7 +20,11 @@ calls that function and writes using the supplied tx; never commits,
 advances checkpoints, dispatches effects or opens another transaction.
 The example adapter is compile-checked against es.ProjectionApply; its
 illustrative application-owned table is not a library migration or a
-runnable SQL fixture. Pure tests call precisely its domain function,
+runnable SQL fixture. This SQL recipe is **single-generation only**: its
+keys omit generation. Do not use it unchanged for shadow rebuild or cutover.
+For multiple generations, bind the generation in an application-owned
+closure and include it in every read, write and conflict key, with a
+matching application schema. Pure tests call precisely its domain function,
 including a nonempty initial state, two pages, exact ordered results,
 repeat invocation and wrong-key/schema/payload/canceled input. The
 example clones its slice and returns no partial result on error; this
