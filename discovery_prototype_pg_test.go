@@ -1902,6 +1902,8 @@ func TestProto_13_ConcurrentStressAndPairwiseVerification(t *testing.T) {
 }
 
 func TestProto_14_MixedTenantTypeAndOutboxEligibility(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 	f := newProtoFixture(t)
 	pool := f.pool
 	for _, org := range []string{"org_A", "org_B"} {
@@ -2096,4 +2098,179 @@ func TestProto_16_SetupLostAckAndOwnershipCleanup(t *testing.T) {
 		t.Fatal("owned schema survived teardown")
 	}
 	t.Log("ES_DISC_01_SETUP_LOST_ACK_CLEANUP PASS")
+}
+
+// The fixture owns the schema. Inject a missing candidate before the real
+// presence check, not by rewriting the algorithm or its reported counters.
+func protoOmitCandidate(t *testing.T, f *protoFixture, reactor string, id int64) func() {
+	t.Helper()
+	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := f.pool.Begin(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOwnedTx(c, tx)
+	// Values are fixed test-owned reactor names and positive allocated IDs.
+	if reactor != "omit-live-3" && reactor != "omit-history" || id <= 0 {
+		t.Fatal("invalid injection target")
+	}
+	sql := fmt.Sprintf(`CREATE FUNCTION %[1]s.es_proto_omit_fn() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
+BEGIN
+ IF NEW.reactor = '%[2]s' AND NEW.event_id = %[3]d THEN RETURN NULL; END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER es_proto_omit_trg BEFORE INSERT ON %[1]s.es_reactor_deliveries
+FOR EACH ROW EXECUTE FUNCTION %[1]s.es_proto_omit_fn();`, f.schema, reactor, id)
+	if _, err := tx.Exec(c, sql); err != nil {
+		t.Fatal(err)
+	}
+	// Register cleanup before COMMIT so an ambiguous outcome is covered.
+	cleanup := func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		tx, err := f.pool.Begin(c)
+		if err != nil {
+			t.Error("injection cleanup begin failed")
+			return
+		}
+		defer rollbackOwnedTx(c, tx)
+		if _, err := tx.Exec(c, fmt.Sprintf("DROP TRIGGER IF EXISTS es_proto_omit_trg ON %[1]s.es_reactor_deliveries; DROP FUNCTION IF EXISTS %[1]s.es_proto_omit_fn() RESTRICT", f.schema)); err != nil {
+			t.Error("injection cleanup failed")
+			return
+		}
+		if err := tx.Commit(c); err != nil {
+			t.Error("injection cleanup commit failed")
+		}
+	}
+	t.Cleanup(cleanup)
+	if err := tx.Commit(c); err != nil {
+		t.Fatal(err)
+	}
+	return cleanup
+}
+
+// Read the complete relevant durable state in one statement, through a
+// connection acquired after each seed transaction has returned.
+func protoCandidateState(t *testing.T, c context.Context, f *protoFixture) string {
+	t.Helper()
+	var state string
+	err := f.pool.QueryRow(c, `SELECT jsonb_build_object(
+ 'queue',(SELECT jsonb_agg(to_jsonb(q) ORDER BY event_id) FROM es_proto_discovery_queue q),
+ 'barriers',(SELECT jsonb_agg(to_jsonb(b) ORDER BY org_id) FROM es_proto_tenant_barriers b),
+ 'subscriptions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY org_id,subscription_ordinal) FROM es_proto_subscriptions s),
+ 'deliveries',(SELECT jsonb_agg(to_jsonb(d) ORDER BY reactor,event_id) FROM es_reactor_deliveries d)
+ )::text`).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestProto_17_MissingLiveCandidateAndUnequalBudgets(t *testing.T) {
+	c, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	f := newProtoFixture(t)
+	const org = "org_A"
+	for _, name := range []string{"omit-live-1", "omit-live-2", "omit-live-3"} {
+		if _, err := protoRegisterSubscription(c, f.pool, org, name, []string{"MembershipInvited"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev := protoAppend(t, f.pool, fixtureKey("omit-live"), 0, "omit-live", invite("reader"))[0]
+	budget := protoFanOutBudget{MaxSubscriptions: 3, MaxDeliveries: 1, TxTimeout: 5 * time.Second}
+	first, err := protoDiscoverOneStep(c, f.pool, org, budget)
+	want := protoFanOutReport{EventID: ev.EventID, ScannedSubs: 2, ConsumedPrefixSubs: 1, CandidateAttempts: 1, InsertedDeliveries: 1, RemainingCohortSpan: 2}
+	if err != nil || first != want {
+		t.Fatalf("first prefix: %+v %v", first, err)
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor='omit-live-1' AND event_id=$1", ev.EventID) != 1 {
+		t.Fatal("first candidate identity missing")
+	}
+	// Both remaining candidates attempted, one actually inserted before
+	// verification fails; rollback must preserve the active sticky head.
+	cleanup := protoOmitCandidate(t, f, "omit-live-3", ev.EventID)
+	before := protoCandidateState(t, c, f)
+	failedBudget := budget
+	failedBudget.MaxDeliveries = 2
+	failed, err := protoDiscoverOneStep(c, f.pool, org, failedBudget)
+	if !errors.Is(err, ErrDiscoveryIntegrity) || failed != (protoFanOutReport{}) || protoCandidateState(t, c, f) != before {
+		t.Fatalf("missing live candidate did not roll back: %+v %v", failed, err)
+	}
+	cleanup()
+	second, err := protoDiscoverOneStep(c, f.pool, org, budget)
+	want.RemainingCohortSpan = 1
+	if err != nil || second != want {
+		t.Fatalf("second prefix: %+v %v", second, err)
+	}
+	last, err := protoDiscoverOneStep(c, f.pool, org, budget)
+	if err != nil || last != (protoFanOutReport{EventID: ev.EventID, ScannedSubs: 1, ConsumedPrefixSubs: 1, CandidateAttempts: 1, InsertedDeliveries: 1, EventCompleted: true}) {
+		t.Fatalf("final prefix: %+v %v", last, err)
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries WHERE event_id=$1 AND reactor IN ('omit-live-1','omit-live-2','omit-live-3')", ev.EventID) != 3 ||
+		protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries") != 3 ||
+		protoCount(t, f.pool, "SELECT count(*) FROM es_proto_discovery_queue") != 0 ||
+		protoCount(t, f.pool, "SELECT count(*) FROM es_proto_tenant_barriers WHERE org_id=$1 AND head_event_id=0 AND fanout_cursor=0 AND fanout_end=0", org) != 1 {
+		t.Fatal("live retry lost or duplicated candidate")
+	}
+	assertPrototypeCompletenessInvariant(t, f.pool, org)
+	t.Log("ES_DISC_01_MISSING_LIVE_CANDIDATE PASS scan=3 candidate=1 rollback=true exact=3")
+}
+
+func TestProto_18_MissingBackfillCandidateAndUnequalBudgets(t *testing.T) {
+	c, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	f := newProtoFixture(t)
+	const org, name = "org_A", "omit-history"
+	if err := f.dropCaptureTrigger(c); err != nil {
+		t.Fatal(err)
+	}
+	events := protoAppend(t, f.pool, fixtureKey("omit-history"), 0, "omit-history", invite("reader"), invite("teacher"), invite("reader"))
+	if err := f.installCaptureTrigger(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protoRegisterSubscription(c, f.pool, org, name, []string{"MembershipInvited"}); err != nil {
+		t.Fatal(err)
+	}
+	budget := protoBackfillBudget{MaxScanRows: 3, MaxDeliveries: 1, TxTimeout: 5 * time.Second}
+	first, err := protoBackfillStep(c, f.pool, org, name, budget)
+	want := protoBackfillReport{ScannedRows: 2, ConsumedPrefixRows: 1, CandidateAttempts: 1, InsertedDeliveries: 1, RemainingSpan: events[2].EventID - events[0].EventID}
+	if err != nil || first != want {
+		t.Fatalf("first prefix: %+v %v", first, err)
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1 AND event_id=$2", name, events[0].EventID) != 1 {
+		t.Fatal("first historical identity missing")
+	}
+	cleanup := protoOmitCandidate(t, f, name, events[2].EventID)
+	before := protoCandidateState(t, c, f)
+	failedBudget := budget
+	failedBudget.MaxDeliveries = 2
+	failed, err := protoBackfillStep(c, f.pool, org, name, failedBudget)
+	if !errors.Is(err, ErrDiscoveryIntegrity) || failed != (protoBackfillReport{}) || protoCandidateState(t, c, f) != before {
+		t.Fatalf("missing historical candidate did not roll back: %+v %v", failed, err)
+	}
+	cleanup()
+	second, err := protoBackfillStep(c, f.pool, org, name, budget)
+	want.RemainingSpan = events[2].EventID - events[1].EventID
+	if err != nil || second != want {
+		t.Fatalf("second prefix: %+v %v", second, err)
+	}
+	last, err := protoBackfillStep(c, f.pool, org, name, budget)
+	if err != nil || last != (protoBackfillReport{ScannedRows: 1, ConsumedPrefixRows: 1, CandidateAttempts: 1, InsertedDeliveries: 1, Completed: true}) {
+		t.Fatalf("final prefix: %+v %v", last, err)
+	}
+	for _, e := range events {
+		if protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1 AND event_id=$2", name, e.EventID) != 1 {
+			t.Fatal("historical candidate skipped or duplicated")
+		}
+	}
+	if protoCount(t, f.pool, "SELECT count(*) FROM es_reactor_deliveries") != 3 ||
+		protoCount(t, f.pool, "SELECT count(*) FROM es_proto_subscriptions WHERE org_id=$1 AND reactor=$2 AND backfill_cursor=0 AND backfill_end=0", org, name) != 1 ||
+		protoCount(t, f.pool, "SELECT count(*) FROM es_proto_discovery_queue") != 0 {
+		t.Fatal("historical retry left inconsistent state")
+	}
+	assertPrototypeCompletenessInvariant(t, f.pool, org)
+	t.Log("ES_DISC_01_MISSING_BACKFILL_CANDIDATE PASS scan=3 candidate=1 rollback=true exact=3")
 }
