@@ -13,8 +13,14 @@ real TickOnce for kernel, independent EXCEPT oracle and streaming paired
 canonical source/receipt/delivery hashes, distinct append,
 idle-cycle, drain and observer times, raw append commit samples.
 Unsupported C7/C8 multi-tenant/concurrent, C9 registration/late commit/
-backfill, C10 churn, per-pair latency, full statistical/WAL/EXPLAIN
-artifact contract are **NOT_RUN / NOT_IMPLEMENTED** in this slice; no
+backfill, C10 churn, representative EXPLAIN, candidate attempt/conflict
+counters, PG RSS and continuous lock sampling remain **NOT_RUN / NOT_IMPLEMENTED**.
+The serial slice now records raw PostgreSQL WAL/database/table/lock/activity
+snapshots (cumulative stats can lag), Go CPU/peak RSS/allocations and
+bounded per-live-pair discovery latency intervals with sample counts.
+The added observer work is included in observer time; high-water filtering
+is serial-only, never valid for the late-commit case. These additions are
+unqualified until exact-head review and real execution; no
 general protocol qualification or performance comparison is claimed.
 Idle result is one scheduler cycle, not a full idle pass. The serial
 observer's repeated full EXCEPT overhead is measured but may be costly;

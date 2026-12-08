@@ -624,6 +624,14 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("idle tick")
 	}
 	idleNS := time.Since(idle).Nanoseconds()
+	var historyHigh int64
+	if err := reader.QueryRow(work, "SELECT COALESCE(max(event_id),0) FROM es_stored_events").Scan(&historyHigh); err != nil {
+		t.Fatal("history high water")
+	}
+	before, err := disc02Snapshot(work, reader, f.raw)
+	if err != nil || disc02Write(dir, "stats-before.json", before) != nil {
+		t.Fatal("before stats")
+	}
 	appendStart := time.Now()
 	samples, err := disc02Append(work, f.pool, s, cell, cell.History, cell.History+cell.Live, &versions, start)
 	if err != nil {
@@ -643,6 +651,7 @@ func TestDisc02Driver(t *testing.T) {
 	drainStart := time.Now()
 	var scanned, inserted, cycles int64
 	var observerNS int64
+	observations := newDisc02Observations(cell, names, samples)
 	for {
 		if drain.Err() != nil || disc02DiskCaps() != nil {
 			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
@@ -658,6 +667,9 @@ func TestDisc02Driver(t *testing.T) {
 		cycles++
 		observe := time.Now()
 		v, err = disc02Check(drain, reader, names)
+		if err == nil {
+			err = observations.poll(drain, reader, historyHigh, start)
+		}
 		observerNS += time.Since(observe).Nanoseconds()
 		if err != nil || v.Extra != 0 || v.Expected > 1100000 || v.Actual > 1100000 {
 			t.Fatal("eligibility or pair cap")
@@ -689,6 +701,14 @@ func TestDisc02Driver(t *testing.T) {
 	// Compare canonical source/outbox, receipts and delivery identities across
 	// A/B. Hashing is separate observer/verification cost, not drain time.
 	drainNS := time.Since(drainStart).Nanoseconds()
+	after, err := disc02Snapshot(drain, reader, f.raw)
+	if err != nil || disc02Write(dir, "stats-after.json", after) != nil {
+		t.Fatal("after stats")
+	}
+	latency, err := observations.summary(cell)
+	if err != nil || disc02Write(dir, "discovery-latency.json", latency) != nil {
+		t.Fatal("live pair observation coverage")
+	}
 	verifyStart := time.Now()
 	sourceHash, err := disc02Digest(drain, reader, "SELECT jsonb_build_array(e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version,e.event_type,e.event_schema_version,e.payload,e.commit_id,e.command_id,e.actor_id,o.event_id IS NOT NULL)::text FROM es_stored_events e LEFT JOIN es_outbox o USING(event_id) ORDER BY e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version")
 	if err != nil {
@@ -703,7 +723,7 @@ func TestDisc02Driver(t *testing.T) {
 		t.Fatal("canonical pair digest")
 	}
 	verifyNS := time.Since(verifyStart).Nanoseconds()
-	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"per-pair discovery latency", "candidate attempts/conflicts", "WAL/vacuum/EXPLAIN", "RSS/lock sampling"}}
+	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"candidate attempts/conflicts", "EXPLAIN", "PG process RSS", "continuous lock sampling", "full idle pass"}}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}
