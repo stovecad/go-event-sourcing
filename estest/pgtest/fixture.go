@@ -38,12 +38,12 @@ var errSetup = errors.New("pgtest: setup failed")
 var errUnknown = errors.New("pgtest: setup commit outcome unknown")
 
 type fixture struct {
-	cfg *pgx.ConnConfig
-	raw string
-	marker string
-	pool *pgxpool.Pool
+	cfg             *pgx.ConnConfig
+	raw             string
+	marker          string
+	pool            *pgxpool.Pool
 	commitAttempted bool
-	setupClosed bool
+	setupClosed     bool
 }
 
 func token() (string, error) {
@@ -101,15 +101,15 @@ func newFixture(cfg *pgx.ConnConfig) (*fixture, error) {
 }
 
 func (f *fixture) schema() string { return pgx.Identifier{f.raw}.Sanitize() }
-func (f *fixture) path() string { return f.schema() + ", pg_catalog" }
+func (f *fixture) path() string   { return f.schema() + ", pg_catalog" }
 
 func (f *fixture) connConfig(path string) *pgx.ConnConfig {
 	cfg := f.cfg.Copy()
 	cfg.RuntimeParams = map[string]string{
-		"search_path": path,
-		"application_name": f.raw,
+		"search_path":       path,
+		"application_name":  f.raw,
 		"statement_timeout": "5000",
-		"lock_timeout": "2000",
+		"lock_timeout":      "2000",
 	}
 	return cfg
 }
@@ -135,12 +135,12 @@ func (f *fixture) guard(c context.Context, conn *pgx.Conn, path string) error {
 }
 
 type queryer interface {
-	QueryRow(context.Context, string,...any) pgx.Row
+	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
 func (f *fixture) owner(c context.Context, q queryer) error {
 	var role, marker string
-	err := q.QueryRow(c, "SELECT r.rolname, COALESCE(obj_description(n.oid,'pg_namespace'),'') FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=$1",f.raw).Scan(&role, &marker)
+	err := q.QueryRow(c, "SELECT r.rolname, COALESCE(obj_description(n.oid,'pg_namespace'),'') FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=$1", f.raw).Scan(&role, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgx.ErrNoRows
 	}
@@ -258,7 +258,7 @@ func (f *fixture) drop(c context.Context) error {
 		return err
 	}
 	var n int
-	if err := tx.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid()",f.raw).Scan(&n); err != nil || n != 0 {
+	if err := tx.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid()", f.raw).Scan(&n); err != nil || n != 0 {
 		return errSessions
 	}
 	for _, name := range tables {
@@ -339,7 +339,7 @@ func Open(t testing.TB) *pgxpool.Pool {
 	}
 	t.Cleanup(func() {
 		if err := f.cleanup(); err != nil {
-			t.Errorf("pgtest: fixture teardown failed; retain/discard disposable instance; schema=%s: %s",f.raw, err)
+			t.Errorf("pgtest: fixture teardown failed; retain/discard disposable instance; schema=%s: %s", f.raw, err)
 		}
 	})
 	c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
