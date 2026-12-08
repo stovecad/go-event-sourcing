@@ -307,8 +307,7 @@ func TestRealReconnectRechecksOwnership(t *testing.T) {
 
 func TestRealLeakedBorrowSubprocess(t *testing.T) {
 	const child = "DX02C_PUBLIC_LEAK_CHILD"
-	const identity = "DX02C_PUBLIC_LEAK_SCHEMA"
-	const ownership = "DX02C_PUBLIC_LEAK_MARKER"
+	const held = "DX02C_PUBLIC_LEAK_HELD "
 	if os.Getenv("PG_URL") == "" && os.Getenv("ES105_REQUIRE_PG") != "1" {
 		t.Skip("disposable PG16 required")
 	}
@@ -316,65 +315,81 @@ func TestRealLeakedBorrowSubprocess(t *testing.T) {
 	if err != nil {
 		t.Fatal("invalid fixture configuration")
 	}
+	valid := func(v, prefix string) bool {
+		if !strings.HasPrefix(v, prefix) {
+			return false
+		}
+		id := strings.TrimPrefix(v, prefix)
+		b, err := hex.DecodeString(id)
+		return err == nil && len(b) == 16 && hex.EncodeToString(b) == id
+	}
 	if os.Getenv(child) == "1" {
-		raw, marker := os.Getenv(identity), os.Getenv(ownership)
-		valid := func(v, prefix string) bool {
-			if !strings.HasPrefix(v, prefix) {
-				return false
-			}
-			id := strings.TrimPrefix(v, prefix)
-			b, err := hex.DecodeString(id)
-			return err == nil && len(b) == 16 && hex.EncodeToString(b) == id
-		}
-		if !valid(raw, "es_pgtest_") || !valid(marker, "es_pgtest_owned:") {
-			t.Fatal("invalid child identity")
-		}
-		f := &fixture{cfg: cfg, raw: raw, marker: marker, setupClosed: true}
-		t.Cleanup(func() {
-			if err := f.cleanup(); !errors.Is(err, errDrain) {
-				t.Error("unexpected leak cleanup result")
-			} else {
-				t.Errorf("DX02C_PUBLIC_LEAK_RETAINED schema=%s", f.raw)
-			}
-		})
-		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Exercise the exported API itself, including its own cleanup
+		// registration. No private fixture construction or cleanup hook.
+		pool := Open(t)
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if f.setup(c, nil) != nil || f.openPool(c) != nil {
-			t.Fatal("child fixture setup")
-		}
-		conn, err := f.pool.Acquire(c)
-		if err != nil || conn == nil || f.pool.Stat().AcquiredConns() != 1 {
+		conn, err := pool.Acquire(c)
+		if err != nil || conn == nil || pool.Stat().AcquiredConns() != 1 {
 			t.Fatal("child borrowed resource")
 		}
-		// Intentionally never return the resource. Cleanup must fail closed.
-		t.Log("DX02C_PUBLIC_LEAK_HELD")
+		var raw, marker string
+		if err := conn.QueryRow(c, "SELECT current_schema(), COALESCE(obj_description(current_schema()::regnamespace,'pg_namespace'),'')").Scan(&raw, &marker); err != nil ||
+			!valid(raw, "es_pgtest_") || !valid(marker, "es_pgtest_owned:") {
+			t.Fatal("child fixture identity not verified")
+		}
+		// This subprocess output is private to its parent; the random
+		// marker is only used to verify the retained disposable schema.
+		t.Logf("%s%s %s", held, raw, marker)
+		// Intentionally never return the resource. Open's cleanup must
+		// report its own drain deadline and retain the owned schema.
 		return
-	}
-	f, err := newFixture(cfg)
-	if err != nil {
-		t.Fatal("parent fixture identity")
 	}
 	c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(c, os.Args[0], "-test.run=^TestRealLeakedBorrowSubprocess$", "-test.v", "-test.timeout=20s")
-	cmd.Env = append(os.Environ(), child+"=1", identity+"="+f.raw, ownership+"="+f.marker)
+	cmd.Env = append(os.Environ(), child+"=1")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if c.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-		!strings.Contains(string(out), "DX02C_PUBLIC_LEAK_HELD") ||
-		!strings.Contains(string(out), "DX02C_PUBLIC_LEAK_RETAINED schema="+f.raw) ||
-		strings.Contains(string(out), "panic:") {
-		t.Fatalf("child failure oracle not satisfied; retain/discard schema=%s", f.raw)
+	var raw, marker string
+	records := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		_, suffix, ok := strings.Cut(line, held)
+		if !ok {
+			continue
+		}
+		parts := strings.Fields(suffix)
+		if len(parts) != 2 || !valid(parts[0], "es_pgtest_") || !valid(parts[1], "es_pgtest_owned:") {
+			t.Fatal("invalid child identity record; discard disposable instance")
+		}
+		raw, marker = parts[0], parts[1]
+		records++
 	}
-	// Only after child process exit, independently verify exact marker and
-	// a known table. Reclaim only the parent-generated owned schema.
+	if c.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 1 || records != 1 ||
+		!strings.Contains(string(out), "pgtest: fixture teardown failed; retain/discard disposable instance; schema="+raw+": "+errDrain.Error()) ||
+		strings.Contains(string(out), "panic:") {
+		t.Fatal("public Open child failure oracle not satisfied; discard disposable instance")
+	}
+	// Only after process exit, verify the exact child-reported identity
+	// against an independent guarded database connection. Never infer
+	// ownership from the schema prefix or adopt an unrelated schema.
+	f := &fixture{cfg: cfg, raw: raw, marker: marker}
 	admin, err := f.admin(c)
-	if err != nil || f.owner(c, admin) != nil {
+	if err != nil {
+		t.Fatal("parent retained fixture connection")
+	}
+	if f.owner(c, admin) != nil {
+		_ = closeConn(admin)
 		t.Fatal("retained fixture ownership not verified")
 	}
 	var n int
 	if err := admin.QueryRow(c, "SELECT count(*) FROM "+f.schema()+".es_stored_events").Scan(&n); err != nil || n != 0 {
+		_ = closeConn(admin)
 		t.Fatal("retained fixture table not verified")
+	}
+	if err := admin.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid()", f.raw).Scan(&n); err != nil || n != 0 {
+		_ = closeConn(admin)
+		t.Fatal("retained fixture has live sessions; discard disposable instance")
 	}
 	if err := closeConn(admin); err != nil {
 		t.Fatal("parent readback close")
