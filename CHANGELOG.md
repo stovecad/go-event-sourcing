@@ -1,9 +1,30 @@
 # Changelog
 
-## Unreleased
+## Unreleased — v0.2.0 candidate
+
+Not yet published; use the v0.2.0 pin only after release verification.
+
+### Added
+
+- `estest` aggregate Given/When/Then testing: synthetic History, real aggregate replay/upcasting and command execution, typed state/event/error assertions and pure-Go race tests (#5). No durable transaction claims.
+- `MaxEventQueryEventTypes = 32` names the existing filter entry bound (#10); repeated names count toward the bound, each name is nonempty and at most 128 bytes.
+
+### Fixed
+
+- Reactor seeding uses a persisted finite pass ceiling per tenant/reactor so continued tail writes cannot indefinitely extend a pass. Late lower-ID commits can be discovered on later passes under continued successful committed ticks and retained eligibility (#8). Retains the 2048 scanned-source and 64 delivery insertion caps; these are not hard I/O or latency limits.
+- Additive migration `0007_reactor_seed_pass_ceiling.sql` adds nullable ceiling and integrity constraint; 0001–0006 unchanged. Explicit [upgrade and rollback procedure](REACTOR_SEED_UPGRADE.md), including old-worker quiescence, is required. No mixed-version seeding promise.
+
+### Clarified
+
+- Nil Registry with otherwise valid append input returns the existing `ErrUnsupportedSchema` before SQL.
+- `AcceptCommitted` after physical COMMIT accepts exact original append-returned envelopes; JSONB readback may reorder keys, normalize number spelling and collapse duplicate keys. Domain callbacks must be representation-invariant or reject ambiguous input. Resolve uncertain outcomes using durable receipt/history; never acknowledge guessed commits.
+- Go minimum 1.25.0 and dependency pins unchanged. Seven migrations distributed explicitly. Actual PG16/race and pure-Go qualification passed for the combined functional master ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48057932347)); final release qualification and publication are separate gates. No production rollout, performance or real network-failure claim. Research discovery and later projector/reactor/PG harness DX work are excluded.
+
+## v0.1.1 — 2026-12-08
 
 - Improve installation, architecture and transaction onboarding documentation.
 - Add a runnable synthetic PostgreSQL labels example with physical COMMIT, receipt/outbox, bounded replay, durable readback, and race-enabled integration tests.
+- Released tag: [v0.1.1](https://github.com/stovecad/go-event-sourcing/tree/v0.1.1). Six migrations; no runtime API change.
 
 ## v0.1.0 — 2026-12-08
 

@@ -7,13 +7,20 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
+These instructions describe the v0.2.0 candidate. Use this pin only after the
+[tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified; before publication use v0.1.1 and its versioned documentation.
+
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.1.0
+go get github.com/stovecad/go-event-sourcing@v0.2.0
 ```
 
-The application explicitly applies the six numbered migrations in order.
+For a new v0.2.0 database, the application explicitly applies all seven numbered
+migrations in order. For upgrades from v0.1.x, preserve the existing six and
+apply additive 0007 exactly once; follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md)
+before activating new historical seed workers.
 Use `es.MigrationSQL(name)` to retrieve the exact bytes (see the
 [ordered migration list](API.md#migration-distribution)); execute them using
 your own migration runner and record their applied versions. The library
@@ -21,10 +28,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the released v0.1.0 source separately:
+tests below, check out the v0.2.0 source separately after publication:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.2.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -117,7 +124,8 @@ until complete, evaluate the domain command, and append pending events in
 the authoritative application transaction. The application checks fresh
 permissions, expected version, command identity and writes a receipt together
 with its authoritative mutations. Only acknowledge the root after actual
-COMMIT. See [the integration contract](API.md).
+COMMIT, passing the original append-returned envelopes to AcceptCommitted,
+not history reloaded from PostgreSQL JSONB. See [the integration contract](API.md).
 
 Do not share a mutable root across concurrent requests. Registry/upcaster
 configuration must be complete before use. A projector or snapshot is not
@@ -234,14 +242,9 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example is new after v0.1.0. Use a separate checkout containing the
-example (once integrated into the default branch), not the v0.1.0 checkout
-from step 1:
-
-```sh
-git clone https://github.com/stovecad/go-event-sourcing.git go-es-example
-cd go-es-example
-```
+The example was introduced in v0.1.1 and is included in v0.2.0. Use the same
+versioned checkout from step 1 (seven migrations for v0.2.0); do not mix the
+current guide with older migration inventory.
 
 Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
 from that repository root. The example is synthetic; it does not provide
@@ -249,4 +252,4 @@ production authorization, receipt resolution or external-effect delivery.
 
 ## 6. Next steps
 
-See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the pure-Go synthetic example in [`examples/labels`](examples/labels).
+See [API and integration contract](API.md), [limitations](LIMITATIONS.md), the [pure-Go aggregate testing toolkit](estest/README.md), and the synthetic example in [`examples/labels`](examples/labels). The toolkit proves domain behavior, not durable PostgreSQL guarantees.
