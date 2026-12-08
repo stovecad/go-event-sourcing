@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql migrations/0007_reactor_seed_pass_ceiling.sql
+//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql migrations/0007_reactor_seed_pass_ceiling.sql migrations/0008_integration_events.sql
 var migrationSQLFS embed.FS
 
 // MigrationSQL returns an independent copy of the exact numbered SQL migration.
@@ -21,7 +21,8 @@ func MigrationSQL(name string) ([]byte, error) {
 		"0004_reactors.sql",
 		"0005_reactor_seed_scan.sql",
 		"0006_reactor_inflight_lease_idx.sql",
-		"0007_reactor_seed_pass_ceiling.sql":
+		"0007_reactor_seed_pass_ceiling.sql",
+		"0008_integration_events.sql":
 		return migrationSQLFS.ReadFile("migrations/" + name)
 	default:
 		return nil, fmt.Errorf("migration %q: %w", name, fs.ErrNotExist)

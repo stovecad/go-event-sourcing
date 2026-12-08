@@ -14,7 +14,7 @@ locks() {
   cmp go.sum "$scratch/go.sum"
 }
 migrations() {
-  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 7
+  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 8
   while read -r expected file; do
     test "$(git hash-object -- "$file")" = "$expected"
   done <<'MIGRATIONS'
@@ -25,8 +25,10 @@ e8146e112af5ca75a87c8009ab61b9252ed5156a  migrations/0003_projection_generations
 3245d84a9463e13afb31ad7d48e301988d92164c  migrations/0005_reactor_seed_scan.sql
 7b0c047a233657b079926ae59889e26ff46b99be  migrations/0006_reactor_inflight_lease_idx.sql
 a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72  migrations/0007_reactor_seed_pass_ceiling.sql
+05cca4736dae686ae78825370e81b3c19fcd22b8  migrations/0008_integration_events.sql
 MIGRATIONS
   echo "ES_OSS_MIGRATIONS_7_OF_7 PASS"
+  echo "ES_OSS_MIGRATION_0008 PASS"
 }
 migrations
 format="$(gofmt -l .)"
@@ -99,6 +101,7 @@ func TestEmbeddedMigrations(t *testing.T) {
     "0005_reactor_seed_scan.sql": "3245d84a9463e13afb31ad7d48e301988d92164c",
     "0006_reactor_inflight_lease_idx.sql": "7b0c047a233657b079926ae59889e26ff46b99be",
     "0007_reactor_seed_pass_ceiling.sql": "a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72",
+    "0008_integration_events.sql": "05cca4736dae686ae78825370e81b3c19fcd22b8",
   }
   for name, expected := range want {
     b, err := es.MigrationSQL(name)

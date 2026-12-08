@@ -17,7 +17,7 @@ In your application's Go module:
 go get github.com/stovecad/go-event-sourcing@v0.3.0
 ```
 
-For a new database, the application explicitly applies all seven numbered
+For a new database, the application explicitly applies all eight numbered
 migrations in order. No additional migration is required when upgrading from v0.2.0. For upgrades from v0.1.x, preserve the existing six and
 apply additive 0007 exactly once; follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md)
 before activating new historical seed workers.
@@ -243,7 +243,7 @@ disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
 The example was introduced in v0.1.1 and is included in the v0.3.0 candidate. Use the same
-versioned checkout from step 1 (seven migrations since v0.2.0); do not mix the
+versioned checkout from step 1 (eight migrations including integration-event 0008); do not mix the
 current guide with older migration inventory.
 
 Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
@@ -285,7 +285,7 @@ as the setup/cleanup pattern, replacing the example's Go commands with your
 test command in the owned container block. Use a process-wide test timeout.
 Missing PG_URL skips only outside the required lane; invalid configuration fails.
 
-Each fixture applies all seven embedded migrations to a unique owned schema.
+Each fixture applies all eight embedded migrations to a unique owned schema.
 The fixture-owned pool allows four connections plus one independent setup/cleanup
 connection. Do not close or reconfigure the pool; join workers, end transactions,
 close rows and release borrowers. Register bounded application-owned DDL cleanup

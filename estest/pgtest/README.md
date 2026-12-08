@@ -40,7 +40,7 @@ schema. The role must be able to create and remove its own fixture schema.
 Use a process-wide test timeout; never reuse the disposable password for
 a shared or production service.
 
-The fixture applies the exact seven embedded migrations in a random owned
+The fixture applies the exact eight embedded migrations in a random owned
 schema. This test-only DDL is not a production migration runner. No migration tracking,
 replay/dispatch/persistence wrapper or provider is supplied. The pool is fixture-owned (max 4
 connections plus one independent setup/cleanup connection per fixture).

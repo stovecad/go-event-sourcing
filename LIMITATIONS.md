@@ -15,3 +15,5 @@ This initial library is not a complete production platform or a claim of full fe
 ### JSONB representation
 
 PostgreSQL JSONB can reorder keys, collapse duplicate object keys and normalize numeric spellings. The original append output is preserved for AcceptCommitted, but replay consumes stored JSONB. Domain validators/codecs/reducers must be invariant to that representation (or reject ambiguous/noncanonical inputs before recording). Do not infer byte-identical round trips or normalize through float64. Large integers require exact typed decoding or json.Number. Representation-sensitive callbacks can produce different working and replayed states; this is not a transaction failure or an automatic normalization contract.
+
+- Opt-in integration events persist immutable publication intents only. They do not implement transport, delivery, a receipt lookup service or global producer namespace enforcement. See [integration event identity, recovery and rollout](API.md#integration-events-opt-in). Old writers omit intents; do not enable a completeness promise before all relevant writers are upgraded.

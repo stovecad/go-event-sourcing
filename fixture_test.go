@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql migrations/0007_reactor_seed_pass_ceiling.sql
+//go:embed migrations/0001_init.sql migrations/0002_snapshots.sql migrations/0003_projection_generations.sql migrations/0004_reactors.sql migrations/0005_reactor_seed_scan.sql migrations/0006_reactor_inflight_lease_idx.sql migrations/0007_reactor_seed_pass_ceiling.sql migrations/0008_integration_events.sql
 var schemaFS embed.FS
 
 const testDBName = "es105_test"
@@ -46,7 +46,7 @@ func guardDisposable(ctx context.Context, p *pgxpool.Pool) error {
 	defer rows.Close()
 	allowed := map[string]bool{
 		"es_stream_heads": true, "es_stored_events": true, "es_receipts": true,
-		"es_outbox": true, "es_checkpoints": true, "es_test_member_view": true,
+		"es_outbox": true, "es_integration_events": true, "es_checkpoints": true, "es_test_member_view": true,
 		"es_projection_active_generations": true, "es_test_gen_view": true,
 		"es_reactor_deliveries": true, "es_reactor_seed_cursors": true, "es_snapshots": true,
 	}
@@ -153,13 +153,20 @@ func createTestSchema(ctx context.Context, p *pgxpool.Pool) error {
 	if _, err := p.Exec(ctx, string(passMigration)); err != nil {
 		return err
 	}
+	integrationMigration, err := schemaFS.ReadFile("migrations/0008_integration_events.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := p.Exec(ctx, string(integrationMigration)); err != nil {
+		return err
+	}
 	return nil
 }
 func resetTestTables(ctx context.Context, p *pgxpool.Pool) error {
 	if err := guardDisposable(ctx, p); err != nil {
 		return err
 	}
-	_, err := p.Exec(ctx, `TRUNCATE es_snapshots,es_reactor_seed_cursors,es_reactor_deliveries,es_outbox,es_test_gen_view,es_test_member_view,es_projection_active_generations,es_checkpoints,es_receipts,es_stored_events,es_stream_heads RESTART IDENTITY`)
+	_, err := p.Exec(ctx, `TRUNCATE es_integration_events,es_snapshots,es_reactor_seed_cursors,es_reactor_deliveries,es_outbox,es_test_gen_view,es_test_member_view,es_projection_active_generations,es_checkpoints,es_receipts,es_stored_events,es_stream_heads RESTART IDENTITY`)
 	return err
 }
 
@@ -168,7 +175,7 @@ func dropTestSchema(ctx context.Context, p *pgxpool.Pool) error {
 	if err := guardDisposable(ctx, p); err != nil {
 		return err
 	}
-	_, err := p.Exec(ctx, `DROP TABLE IF EXISTS es_snapshots,es_reactor_seed_cursors,es_reactor_deliveries,es_test_gen_view,es_projection_active_generations,es_test_member_view,es_checkpoints,es_outbox,es_receipts,es_stored_events,es_stream_heads`)
+	_, err := p.Exec(ctx, `DROP TABLE IF EXISTS es_integration_events,es_snapshots,es_reactor_seed_cursors,es_reactor_deliveries,es_test_gen_view,es_projection_active_generations,es_test_member_view,es_checkpoints,es_outbox,es_receipts,es_stored_events,es_stream_heads`)
 	return err
 }
 func poolForTest(t *testing.T) *pgxpool.Pool {

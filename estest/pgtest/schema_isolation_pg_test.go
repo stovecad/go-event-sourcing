@@ -58,7 +58,7 @@ func bc01SQLState(err error, code string) bool {
 	return errors.As(err, &pg) && pg.Code == code
 }
 
-// Qualify the exact existing seven migrations, relation-local keys and
+// Qualify the exact existing eight migrations, relation-local keys and
 // locks using two independently owned pgtest schemas in one database.
 func TestBC01StoreMigrationScope(t *testing.T) {
 	a, b := pgtest.Open(t), pgtest.Open(t)
@@ -69,7 +69,7 @@ func TestBC01StoreMigrationScope(t *testing.T) {
 		t.Fatal("same schema")
 	}
 	ra, rb := readConn(t, c, a), readConn(t, c, b)
-	tables := []string{"es_stream_heads", "es_stored_events", "es_receipts", "es_outbox", "es_checkpoints", "es_snapshots", "es_projection_active_generations", "es_reactor_deliveries", "es_reactor_seed_cursors"}
+	tables := []string{"es_stream_heads", "es_stored_events", "es_receipts", "es_outbox", "es_checkpoints", "es_snapshots", "es_projection_active_generations", "es_reactor_deliveries", "es_reactor_seed_cursors", "es_integration_events"}
 	for _, table := range tables {
 		var oa, ob uint32
 		if err := ra.QueryRow(c, "SELECT to_regclass($1)::oid,to_regclass($2)::oid", pgx.Identifier{sa, table}.Sanitize(), pgx.Identifier{sb, table}.Sanitize()).Scan(&oa, &ob); err != nil || oa == 0 || ob == 0 || oa == ob {
@@ -77,8 +77,11 @@ func TestBC01StoreMigrationScope(t *testing.T) {
 		}
 	}
 	for _, schema := range []string{sa, sb} {
-		if n := count(t, c, ra, "SELECT count(*) FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class src ON src.oid=k.conrelid JOIN pg_catalog.pg_namespace sn ON sn.oid=src.relnamespace JOIN pg_catalog.pg_class dst ON dst.oid=k.confrelid JOIN pg_catalog.pg_namespace dn ON dn.oid=dst.relnamespace WHERE k.contype='f' AND sn.nspname=$1 AND dn.nspname=$1", schema); n != 3 {
+		if n := count(t, c, ra, "SELECT count(*) FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class src ON src.oid=k.conrelid JOIN pg_catalog.pg_namespace sn ON sn.oid=src.relnamespace JOIN pg_catalog.pg_class dst ON dst.oid=k.confrelid JOIN pg_catalog.pg_namespace dn ON dn.oid=dst.relnamespace WHERE k.contype='f' AND sn.nspname=$1 AND dn.nspname=$1 AND src.relname<>'es_integration_events'", schema); n != 3 {
 			t.Fatalf("schema-local FKs: %d", n)
+		}
+		if n := count(t, c, ra, "SELECT count(*) FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class src ON src.oid=k.conrelid JOIN pg_catalog.pg_namespace sn ON sn.oid=src.relnamespace JOIN pg_catalog.pg_class dst ON dst.oid=k.confrelid JOIN pg_catalog.pg_namespace dn ON dn.oid=dst.relnamespace WHERE k.contype='f' AND sn.nspname=$1 AND dn.nspname=$1 AND src.relname='es_integration_events' AND dst.relname='es_outbox' AND k.confdeltype='r'", schema); n != 1 {
+			t.Fatal("migration 0008 local RESTRICT FK")
 		}
 		if n := count(t, c, ra, "SELECT count(*) FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class src ON src.oid=k.conrelid JOIN pg_catalog.pg_namespace sn ON sn.oid=src.relnamespace JOIN pg_catalog.pg_class dst ON dst.oid=k.confrelid JOIN pg_catalog.pg_namespace dn ON dn.oid=dst.relnamespace WHERE k.contype='f' AND sn.nspname=$1 AND dn.nspname<>$1", schema); n != 0 {
 			t.Fatal("cross-schema FK")
