@@ -114,11 +114,12 @@ func (f *fixture) migrate(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+f.schema+", pg_catalog"); err != nil {
 		return err
 	}
-	// Explicit fixture-only migration runner, all six exact embedded SQL files
+	// Explicit fixture-only migration runner, all seven exact embedded SQL files
 	// in order. Real applications own durable migration version tracking.
 	for _, name := range []string{
 		"0001_init.sql", "0002_snapshots.sql", "0003_projection_generations.sql",
 		"0004_reactors.sql", "0005_reactor_seed_scan.sql", "0006_reactor_inflight_lease_idx.sql",
+		"0007_reactor_seed_pass_ceiling.sql",
 	} {
 		sql, err := es.MigrationSQL(name)
 		if err != nil {

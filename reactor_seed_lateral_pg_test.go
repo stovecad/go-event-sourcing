@@ -32,7 +32,7 @@ func TestESGO01r_LateralDeliveryProbePreservesMissingAndTenantIsolation(t *testi
 		t.Fatal(err)
 	}
 	rows, err := pool.Query(ctx, reactorSeedPageQuery,
-		key.OrganizationID, int64(0), maxReactorSeedScanEvents, reactor)
+		key.OrganizationID, int64(0), maxReactorSeedScanEvents, reactor, got[len(got)-1].EventID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func esReactorLateralExplainModes(t *testing.T, pool *pgxpool.Pool, count int, p
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "PREPARE es_lateral_runtime_probe(text,bigint,integer,text) AS "+
+	if _, err := conn.Exec(ctx, "PREPARE es_lateral_runtime_probe(text,bigint,integer,text,bigint) AS "+
 		reactorSeedPageQuery); err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +143,8 @@ func esReactorLateralExplainModes(t *testing.T, pool *pgxpool.Pool, count int, p
 		}
 		var raw []byte
 		statement := fmt.Sprintf(
-			"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE es_lateral_runtime_probe('org_A',%d,%d,'lateral-scaled-worker')",
-			count/2, maxReactorSeedScanEvents)
+			"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE es_lateral_runtime_probe('org_A',%d,%d,'lateral-scaled-worker',%d)",
+			count/2, maxReactorSeedScanEvents, count)
 		if err := conn.QueryRow(ctx, statement).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}

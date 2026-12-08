@@ -78,7 +78,7 @@ committed version: 1; replayed labels: [example]; receipt: 1; outbox: 1
 Never use a shared or production database. The example refuses non-loopback
 configuration, the wrong database/role, missing disposable consent or a server
 other than PostgreSQL 16. It creates a randomly named schema and explicitly
-applies all six original migrations via `MigrationSQL` in order. Each
+applies all seven numbered migrations via `MigrationSQL` in order. Each
 transaction sets its own search path with no public-schema fallback. Cleanup
 drops only the schema's known tables using RESTRICT, not CASCADE. If setup or
 cleanup has an uncertain outcome, discard the disposable database; never

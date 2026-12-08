@@ -12,14 +12,21 @@ import (
 // most maxReactorSeedBatch new delivery rows (defined in reactor.go).
 //
 // The source scan has an index matching (org_id,event_id). The cursor is a
-// CYCLIC SCAN POSITION, not a commit watermark: a full pass wraps to zero,
+// CYCLIC SCAN POSITION, not a commit watermark: a fixed visible ceiling
+// makes each pass finite even during sustained writes. Each pass wraps to zero,
 // ensuring lower event IDs that commit late are discovered on later passes.
 const maxReactorSeedScanEvents = 2048
+
+// One indexed tenant lookup at pass start; never refresh during the pass.
+const reactorSeedCeilingQuery = `SELECT COALESCE((
+ SELECT event_id FROM es_stored_events WHERE org_id=$1
+ ORDER BY event_id DESC LIMIT 1
+),0)`
 
 const reactorSeedPageQuery = `WITH source_page AS MATERIALIZED (
  SELECT e.event_id,e.event_type
  FROM es_stored_events e
- WHERE e.org_id=$1 AND e.event_id>$2
+ WHERE e.org_id=$1 AND e.event_id>$2 AND e.event_id<=$5
  ORDER BY e.event_id
  LIMIT $3
 )
@@ -64,22 +71,37 @@ func seedReactorDeliveriesWithinTx(
 		return report, ErrInvalidEvent
 	}
 	// Cursor is scoped to trusted tenant AND reactor name. For concurrent
-	// first ticks, only the winner can acquire the row; others skip seeding.
+	// first ticks, INSERT may wait for a competing first creation. Existing
+	// cursor locks are skipped; caller context bounds lock waits.
 	if _, err := tx.Exec(ctx, "INSERT INTO es_reactor_seed_cursors(org_id,reactor) "+
 		"VALUES($1,$2) ON CONFLICT DO NOTHING",
 		r.OrganizationID, r.Name); err != nil {
 		return report, err
 	}
 	var afterID int64
-	err := tx.QueryRow(ctx, "SELECT after_event_id FROM es_reactor_seed_cursors "+
+	var ceiling *int64
+	err := tx.QueryRow(ctx, "SELECT after_event_id,pass_ceiling FROM es_reactor_seed_cursors "+
 		"WHERE org_id=$1 AND reactor=$2 FOR UPDATE SKIP LOCKED",
-		r.OrganizationID, r.Name).Scan(&afterID)
+		r.OrganizationID, r.Name).Scan(&afterID, &ceiling)
 	if errors.Is(err, pgx.ErrNoRows) {
 		report.Deferred = true
 		return report, nil
 	}
 	if err != nil {
 		return report, err
+	}
+	// NULL means a new pass, including a legacy nonzero cursor after upgrade.
+	// Restart from zero under the lock; never use the old position as an ACK.
+	if ceiling == nil {
+		afterID = 0
+		var high int64
+		if err := tx.QueryRow(ctx, reactorSeedCeilingQuery, r.OrganizationID).Scan(&high); err != nil {
+			return report, err
+		}
+		ceiling = &high
+	}
+	if afterID < 0 || *ceiling < afterID {
+		return report, ErrEventGap
 	}
 	// MATERIALIZED bounds source identities to 2048. A plain LEFT JOIN
 	// still permits a generic prepared PostgreSQL plan to hash/seq-scan
@@ -89,7 +111,7 @@ func seedReactorDeliveriesWithinTx(
 	// history. LIMIT 1 is semantically exact because the PK is unique.
 	// See opt-in PG16 generic/custom EXPLAIN regression in #156.
 	rows, err := tx.Query(ctx, reactorSeedPageQuery,
-		r.OrganizationID, afterID, maxReactorSeedScanEvents, r.Name)
+		r.OrganizationID, afterID, maxReactorSeedScanEvents, r.Name, *ceiling)
 	if err != nil {
 		return report, err
 	}
@@ -108,7 +130,7 @@ func seedReactorDeliveriesWithinTx(
 			rows.Close()
 			return report, err
 		}
-		if eventID <= lastID {
+		if eventID <= lastID || eventID > *ceiling {
 			rows.Close()
 			return report, ErrEventGap
 		}
@@ -143,18 +165,17 @@ func seedReactorDeliveriesWithinTx(
 		report.Inserted = int(tag.RowsAffected())
 	}
 	nextID := lastID
-	// All remaining currently visible rows were exhausted, OR the cursor
-	// was already past the highest visible ID. Wrap now; late low-ID
-	// commits get another chance on a future TickOnce. A full page needs
-	// a subsequent tick to verify end-of-pass.
-	if !batchFull && report.Scanned < maxReactorSeedScanEvents {
+	// Reaching H terminates even an exact full batch/page. Otherwise wrap
+	// only on genuine range exhaustion; an early break is not exhaustion.
+	if lastID == *ceiling || (!batchFull && report.Scanned < maxReactorSeedScanEvents) {
 		nextID = 0
+		ceiling = nil
 		report.Wrapped = true
 	}
 	tag, err := tx.Exec(ctx, "UPDATE es_reactor_seed_cursors "+
-		"SET after_event_id=$3,updated_at=clock_timestamp() "+
+		"SET after_event_id=$3,pass_ceiling=$4,updated_at=clock_timestamp() "+
 		"WHERE org_id=$1 AND reactor=$2",
-		r.OrganizationID, r.Name, nextID)
+		r.OrganizationID, r.Name, nextID, ceiling)
 	if err != nil {
 		return report, err
 	}
