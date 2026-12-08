@@ -191,6 +191,9 @@ func compact(payload json.RawMessage) ([]byte, error) {
 // AcceptCommitted promotes pending state ONLY after the caller's SQL COMMIT.
 // Validate the whole returned batch before changing Version or clearing
 // pending; this is an application acknowledgement, not a PostgreSQL commit.
+// Pass the original envelopes returned by append, not JSONB-reloaded history:
+// compact-byte equality preserves key order and number spelling. After an
+// uncertain COMMIT, resolve durable state and rehydrate a fresh root instead.
 func (a *AggregateRoot[S]) AcceptCommitted(stored []EventEnvelope) error {
 	if len(a.pending) == 0 || len(stored) != len(a.pending) {
 		return ErrCommitMismatch

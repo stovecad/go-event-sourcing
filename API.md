@@ -50,3 +50,9 @@ Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be mod
 - esctl supports history/check/lag/dead with trusted tenant input, a read-only role and bounded metadata pages; structural checks are not domain validation. Do not expose it as an unauthenticated HTTP endpoint.
 
 Prefer additive changes; preserve exported types, aliases, error identities, transaction ownership and documented semantics. Document any correctness/security fix with downstream and real-PG regressions. Do not freeze physical query plans or deployment permissions.
+
+### Append and history-query compatibility notes
+
+- With valid append arguments and a nil Registry, AppendWithinTx returns ErrUnsupportedSchema before SQL. Other invalid arguments may return ErrInvalidEvent. Preserve error identity; changing this sentinel would be a compatibility decision.
+- EventQueryFilter accepts at most MaxEventQueryEventTypes (32) entries, including repeats; each name is nonempty and at most 128 bytes. Empty selects all types. The same validation applies to budgeted history queries.
+- After physical COMMIT, AcceptCommitted takes the original append-returned envelopes, not JSONB readback. It compares compact bytes, not semantic JSON equality. Resolve uncertain outcomes via durable receipt/history and rehydrate a fresh root; never acknowledge a guessed commit.
