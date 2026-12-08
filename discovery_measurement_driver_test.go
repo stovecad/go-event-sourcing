@@ -7,6 +7,8 @@ package eventsourcing
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +28,7 @@ import (
 
 const disc02Baseline = "e9072a5d3a799c355de1d9be16598c84127d8f93"
 const disc02Prototype = "a6ee226ff30a52582b29b597790d1f1d2977e196"
+const disc02ManifestBlob = "60fea4c1b5dca6933f746c861df499b639fb72e4"
 const disc02Seed = 20261208
 const disc02Org = "disc02-tenant"
 
@@ -40,6 +43,7 @@ type disc02Manifest struct {
 	Cells               []disc02Cell
 }
 
+var disc02PreflightOnly = flag.Bool("disc02-preflight-only", false, "read-only driver cap check, never a trial")
 var disc02Run = flag.Bool("disc02-run", false, "execute a reviewed research trial only")
 var disc02ManifestPath = flag.String("disc02-manifest", "", "explicit fixed manifest")
 var disc02CellID = flag.String("disc02-cell", "", "fixed cell identifier")
@@ -52,6 +56,12 @@ func disc02Load(path string) (disc02Manifest, error) {
 	var m disc02Manifest
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) > 32768 {
+		return m, ErrInvalidEvent
+	}
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d%c", len(b), byte(0))
+	h.Write(b)
+	if fmt.Sprintf("%x", h.Sum(nil)) != disc02ManifestBlob {
 		return m, ErrInvalidEvent
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -126,11 +136,59 @@ func disc02LocalCaps() error {
 	if e1 != nil || e2 != nil || quota <= 0 || period <= 0 || quota > 4*period {
 		return errors.New("driver CPU hard cap invalid")
 	}
+	return disc02DiskCaps()
+}
+
+func disc02DiskCaps() error {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs("/out", &fs); err != nil || fs.Blocks*uint64(fs.Bsize) > 200<<20 || fs.Bavail*uint64(fs.Bsize) < 8<<20 {
 		return errors.New("bounded output filesystem absent")
 	}
+	if err := syscall.Statfs("/pgdata-cap", &fs); err != nil {
+		return errors.New("PGDATA capacity mount absent")
+	}
+	total := fs.Blocks * uint64(fs.Bsize)
+	used := (fs.Blocks - fs.Bfree) * uint64(fs.Bsize)
+	available := fs.Bavail * uint64(fs.Bsize)
+	if total == 0 || total > 20<<30 || used >= 15<<30 || available*4 < total {
+		return errors.New("PGDATA stop threshold")
+	}
 	return nil
+}
+
+// The independent stand preflight can execute this function in the actual
+// bounded driver container. It performs no setup DDL or measurements.
+func TestDisc02StandPreflight(t *testing.T) {
+	if !*disc02PreflightOnly {
+		t.Log("ES_DISC_02_STAND_PREFLIGHT NOT_RUN")
+		return
+	}
+	if *disc02Run || disc02LocalCaps() != nil {
+		t.Fatal("actual driver hard caps refused")
+	}
+	if os.Getenv("ES105_DISPOSABLE_ONLY") != "1" || os.Getenv("ES105_REQUIRE_PG") != "1" {
+		t.Fatal("disposable consent required")
+	}
+	cfg, err := pgx.ParseConfig(os.Getenv("PG_URL"))
+	if err != nil || cfg.Host != "127.0.0.1" || cfg.Database != "es105_test" || cfg.User != "es105" || len(cfg.Fallbacks) != 0 || len(cfg.RuntimeParams) != 0 {
+		t.Fatal("unsafe benchmark DSN")
+	}
+	f := disc02Fixture{cfg: cfg, raw: "es_disc02_preflight"}
+	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(c, f.connection("pg_catalog"))
+	if err != nil {
+		t.Fatal("preflight connection refused")
+	}
+	defer conn.Close(c)
+	if err := f.guard(c, conn, "pg_catalog"); err != nil {
+		t.Fatal("actual PG identity/cap refused")
+	}
+	var n int
+	if err := conn.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()").Scan(&n); err != nil || n != 0 {
+		t.Fatal("non-dedicated PG instance")
+	}
+	t.Log("ES_DISC_02_DRIVER_HARD_CAPS PASS (read-only)")
 }
 
 type disc02Fixture struct {
@@ -326,6 +384,9 @@ func disc02Append(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, 
 		if err := c.Err(); err != nil {
 			return nil, err
 		}
+		if err := disc02DiskCaps(); err != nil {
+			return nil, err
+		}
 		n := min(64, end-i)
 		stream := (i / 64) % len(versions)
 		k := AggregateKey{OrganizationID: disc02Org, AggregateType: "disc02", AggregateID: fmt.Sprintf("stream-%03d", stream)}
@@ -381,6 +442,28 @@ func disc02Check(c context.Context, reader *pgxpool.Conn, names []string) (disc0
 	return v, err
 }
 
+// Stream canonical logical identities into hashes rather than materializing
+// the million-row fixture in memory or comparing allocated event IDs.
+func disc02Digest(c context.Context, reader *pgxpool.Conn, sql string) (string, error) {
+	rows, err := reader.Query(c, sql)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	h := sha256.New()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return "", err
+		}
+		fmt.Fprintln(h, v)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
 func disc02Write(dir, name string, value any) error {
 	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil || len(b) > 8<<20 {
@@ -399,6 +482,9 @@ func TestDisc02Driver(t *testing.T) {
 	if !*disc02Run {
 		t.Log("ES_DISC_02_MEASUREMENTS NOT_RUN (explicit reviewed command required)")
 		return
+	}
+	if *disc02PreflightOnly {
+		t.Fatal("preflight and measurement modes are mutually exclusive")
 	}
 	if *disc02Review == "" || os.Getenv("ES_DISC02_PREFLIGHT") != "PASS" || disc02LocalCaps() != nil {
 		t.Fatal("stand safety gate not satisfied")
@@ -558,8 +644,8 @@ func TestDisc02Driver(t *testing.T) {
 	var scanned, inserted, cycles int64
 	var observerNS int64
 	for {
-		if drain.Err() != nil {
-			t.Fatal("NOT_RUN: drain deadline, no completed result")
+		if drain.Err() != nil || disc02DiskCaps() != nil {
+			t.Fatal("NOT_RUN: drain deadline or resource threshold, no completed result")
 		}
 		one, end := context.WithTimeout(drain, 5*time.Second)
 		sc, ins, err := step(one)
@@ -600,7 +686,24 @@ func TestDisc02Driver(t *testing.T) {
 		}
 		break
 	}
-	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": time.Since(drainStart).Nanoseconds(), "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"per-pair discovery latency", "candidate attempts/conflicts", "WAL/vacuum/EXPLAIN", "RSS/lock sampling"}}
+	// Compare canonical source/outbox, receipts and delivery identities across
+	// A/B. Hashing is separate observer/verification cost, not drain time.
+	drainNS := time.Since(drainStart).Nanoseconds()
+	verifyStart := time.Now()
+	sourceHash, err := disc02Digest(drain, reader, "SELECT jsonb_build_array(e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version,e.event_type,e.event_schema_version,e.payload,e.commit_id,e.command_id,e.actor_id,o.event_id IS NOT NULL)::text FROM es_stored_events e LEFT JOIN es_outbox o USING(event_id) ORDER BY e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version")
+	if err != nil {
+		t.Fatal("canonical source digest")
+	}
+	receiptHash, err := disc02Digest(drain, reader, "SELECT jsonb_build_array(org_id,aggregate_type,aggregate_id,command_id,actor_id,digest,original_expected_version,outcome)::text FROM es_receipts ORDER BY org_id,aggregate_type,aggregate_id,command_id")
+	if err != nil {
+		t.Fatal("canonical receipt digest")
+	}
+	pairHash, err := disc02Digest(drain, reader, "SELECT jsonb_build_array(d.reactor,e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version,d.status,d.attempts)::text FROM es_reactor_deliveries d JOIN es_stored_events e USING(event_id) ORDER BY d.reactor,e.org_id,e.aggregate_type,e.aggregate_id,e.stream_version")
+	if err != nil {
+		t.Fatal("canonical pair digest")
+	}
+	verifyNS := time.Since(verifyStart).Nanoseconds()
+	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": drainNS, "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "source_digest": sourceHash, "receipt_digest": receiptHash, "pair_digest": pairHash, "verify_ns": verifyNS, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"per-pair discovery latency", "candidate attempts/conflicts", "WAL/vacuum/EXPLAIN", "RSS/lock sampling"}}
 	if disc02Write(dir, "run.json", result) != nil {
 		t.Fatal("result artifact")
 	}

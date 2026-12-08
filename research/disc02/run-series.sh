@@ -17,8 +17,9 @@ for ((i=0;i<=repeats;i++)); do
   (( i % 2 == 0 )) || order=(prototype baseline)
   for variant in "${order[@]}"; do
     (( SECONDS-start+270 <= 3600 )) || { echo 'NOT_RUN: batch budget exhausted'; exit 1; }
-    bash research/disc02/preflight.sh "$pg" "$driver"
     id="$cell-$lane-$i-$variant"
+    [[ ! -e "$out/$id.preflight" ]] || { echo 'preflight receipt collision'; exit 1; }
+    timeout 15s bash research/disc02/preflight.sh "$pg" "$driver" >"$out/$id.preflight" || { echo 'stand preflight refused'; exit 1; }
     [[ ! -e "$out/$id" && ! -e "$out/$id.log" ]] || { echo 'artifact collision'; exit 1; }
     # Docker exec client deadline is not a remote process-kill guarantee.
     # Test binary has a 250s process deadline. On ANY failure stop batch,
@@ -32,5 +33,16 @@ for ((i=0;i<=repeats;i++)); do
       -disc02-review="$ES_DISC02_REVIEW_RECEIPT" >"$out/$id.log" 2>&1 || { echo "NOT_RUN or failed $id; stop, discard stand"; exit 1; }
     [[ -f "$out/$id/run.json" && -f "$out/$id/cleanup.json" ]] || { echo 'missing completion/cleanup receipt'; exit 1; }
   done
+  python3 - "$out/$cell-$lane-$i-baseline/run.json" "$out/$cell-$lane-$i-prototype/run.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as a, open(sys.argv[2]) as b:
+    a, b = json.load(a), json.load(b)
+for key in ("cell", "lane", "source_digest", "receipt_digest", "pair_digest", "coverage"):
+    if a[key] != b[key]:
+        raise SystemExit("paired canonical identity mismatch; reject series")
+if a["coverage"]["Missing"] or a["coverage"]["Extra"]:
+    raise SystemExit("coverage mismatch")
+print("PAIRED_CANONICAL_IDENTITY PASS")
+PY
 done
 echo 'SERIES COMPLETE; independent evidence comparison still required'

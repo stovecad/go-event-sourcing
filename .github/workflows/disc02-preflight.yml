@@ -1,0 +1,43 @@
+# Research-only stand safety proof; never runs the measurement driver.
+name: ES-DISC-02 stand preflight (research only)
+on:
+  pull_request:
+    paths:
+      - 'research/disc02/**'
+      - 'discovery_measurement_driver_test.go'
+      - '.github/workflows/disc02-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.head_ref == 'research/es-disc-02-driver'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ''
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile and verify actual stand limits (NO measurement)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          go version
+          go mod download all
+          git diff --exit-code -- go.mod go.sum
+          bash -n research/disc02/preflight.sh research/disc02/run-series.sh
+          bash research/disc02/ci-preflight.sh

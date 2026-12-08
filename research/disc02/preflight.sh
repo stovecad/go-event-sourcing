@@ -61,7 +61,7 @@ disk_cap() {
   [[ $(findmnt -n -o SOURCE --target "$src") != "$(findmnt -n -o SOURCE --target /)" ]] || fail 'shared root filesystem'
   read -r total used avail < <(df -B1 --output=size,used,avail "$src" | tail -1)
   read -r fs_total fs_avail < <(docker exec "$c" df -B1 --output=size,avail "$dest" | tail -1)
-  (( total > 0 && total <= cap && fs_total == total && fs_avail == avail && avail*4 >= total )) || fail 'filesystem cap/free-space mismatch'
+  (( total > 0 && total <= cap && fs_total == total && fs_avail*4 >= total && avail*4 >= total )) || fail 'filesystem cap/free-space mismatch'
   if [[ "$c" == "$pg" ]]; then (( used < 15*1024*1024*1024 )) || fail 'PG stop threshold'; fi
   printf 'container=%s mount=%s total=%s used=%s available=%s\n' "$c" "$dest" "$total" "$used" "$avail"
 }
@@ -70,6 +70,9 @@ pgdata=$(docker exec "$pg" psql -X -U es105 -d es105_test -At -v ON_ERROR_STOP=1
 pgsrc=$(mount_source "$pg" "$pgdata")
 outsrc=$(mount_source "$driver" /out)
 [[ -n "$pgsrc" && -n "$outsrc" && "$pgsrc" != "$outsrc" ]] || fail 'data and output mounts not separate'
+[[ $(mount_source "$driver" /pgdata-cap) == "$pgsrc" ]] || fail 'driver PGDATA capacity mount mismatch'
+[[ $(get "$driver" '{{range .Mounts}}{{if eq .Destination "/pgdata-cap"}}{{.RW}}{{end}}{{end}}') == false ]] || fail 'PGDATA capacity mount not read only'
+[[ $(get "$driver" '{{range .Mounts}}{{if eq .Destination "/work"}}{{.RW}}{{end}}{{end}}') == false ]] || fail 'build mount not read only'
 [[ $(findmnt -n -o SOURCE --target "$pgsrc") != "$(findmnt -n -o SOURCE --target "$outsrc")" ]] || fail 'data and output same filesystem'
 disk_cap "$pg" "$pgdata" 21474836480 "$pgsrc"
 disk_cap "$driver" /out 209715200 "$outsrc"

@@ -9,7 +9,8 @@ This first driver supports serial C0–C6 (including C3a/b), discovery-only
 and kernel lanes, actual Store append/receipt/outbox, fixed 256-byte
 synthetic payload, deterministic 256 streams, precovered history using
 identical bounded fixture SQL, native seeding vs capture/discovery,
-real TickOnce for kernel, independent EXCEPT oracle, distinct append,
+real TickOnce for kernel, independent EXCEPT oracle and streaming paired
+canonical source/receipt/delivery hashes, distinct append,
 idle-cycle, drain and observer times, raw append commit samples.
 Unsupported C7/C8 multi-tenant/concurrent, C9 registration/late commit/
 backfill, C10 churn, per-pair latency, full statistical/WAL/EXPLAIN
@@ -55,12 +56,15 @@ docker run -d --name es-disc02-driver --network container:es-disc02-pg \
   --cpus 4 --memory 2g --memory-swap 2g --read-only \
   --mount "type=bind,src=$BUILD_MOUNT,dst=/work,readonly" \
   --mount "type=bind,src=$OUT_MOUNT,dst=/out" \
+  --mount "type=bind,src=$PGDATA_MOUNT,dst=/pgdata-cap,readonly" \
   --entrypoint sleep "$image" infinity
 bash research/disc02/preflight.sh es-disc02-pg es-disc02-driver
 ```
 Preflight checks actual Docker configuration and in-container cgroup
 limits, independent bind filesystem capacity and actual container df,
-PG version/identity/connection cap/dedicated state. If missing, refuse.
+PG version/identity/connection cap/dedicated state. The driver checks
+actual PGDATA/output stop thresholds before append batches and drain
+cycles. If missing, refuse.
 This is cooperative trusted operator tooling, not a security sandbox.
 Run after setup ready; no DDL or timings during preflight. A local
 inspection without these actual containers is deliberately refused:
