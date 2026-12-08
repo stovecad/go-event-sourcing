@@ -30,14 +30,14 @@ const disc02Seed = 20261208
 const disc02Org = "disc02-tenant"
 
 type disc02Cell struct {
-	ID string
+	ID                                                    string
 	History, Live, Subs, Match, Tenants, Writers, Workers int
 }
 
 type disc02Manifest struct {
 	Baseline, Prototype string
-	Seed int
-	Cells []disc02Cell
+	Seed                int
+	Cells               []disc02Cell
 }
 
 var disc02Run = flag.Bool("disc02-run", false, "execute a reviewed research trial only")
@@ -134,22 +134,22 @@ func disc02LocalCaps() error {
 }
 
 type disc02Fixture struct {
-	cfg *pgx.ConnConfig
+	cfg                 *pgx.ConnConfig
 	raw, schema, marker string
-	pool *pgxpool.Pool
-	research bool
-	commitAttempted bool
+	pool                *pgxpool.Pool
+	research            bool
+	commitAttempted     bool
 }
 
 func (f *disc02Fixture) connection(path string) *pgx.ConnConfig {
 	cfg := f.cfg.Copy()
 	cfg.RuntimeParams = map[string]string{
-		"application_name": f.raw,
-		"search_path": path,
+		"application_name":  f.raw,
+		"search_path":       path,
 		"statement_timeout": "5000",
-		"lock_timeout": "2000",
+		"lock_timeout":      "2000",
 	}
-	cfg.ConnectTimeout = 3*time.Second
+	cfg.ConnectTimeout = 3 * time.Second
 	return cfg
 }
 
@@ -177,7 +177,7 @@ func disc02New(c context.Context, research bool) (*disc02Fixture, error) {
 		return nil, err
 	}
 	raw := fmt.Sprintf("es_disc02_%x", nonce[:16])
-	f := &disc02Fixture{cfg:cfg, raw:raw, schema:pgx.Identifier{raw}.Sanitize(), marker:fmt.Sprintf("es_disc02_owned:%x",nonce[16:]), research:research}
+	f := &disc02Fixture{cfg: cfg, raw: raw, schema: pgx.Identifier{raw}.Sanitize(), marker: fmt.Sprintf("es_disc02_owned:%x", nonce[16:]), research: research}
 	conn, err := pgx.ConnectConfig(c, f.connection("pg_catalog"))
 	if err != nil {
 		return f, errors.New("stand connect refused")
@@ -199,7 +199,7 @@ func disc02New(c context.Context, research bool) (*disc02Fixture, error) {
 	if _, err := tx.Exec(c, "CREATE SCHEMA "+f.schema+"; COMMENT ON SCHEMA "+f.schema+" IS '"+f.marker+"'; SET LOCAL search_path TO "+f.schema+", pg_catalog"); err != nil {
 		return f, err
 	}
-	names := []string{"0001_init.sql","0002_snapshots.sql","0003_projection_generations.sql","0004_reactors.sql","0005_reactor_seed_scan.sql","0006_reactor_inflight_lease_idx.sql"}
+	names := []string{"0001_init.sql", "0002_snapshots.sql", "0003_projection_generations.sql", "0004_reactors.sql", "0005_reactor_seed_scan.sql", "0006_reactor_inflight_lease_idx.sql"}
 	if !research {
 		names = append(names, "0007_reactor_seed_pass_ceiling.sql")
 	}
@@ -208,25 +208,25 @@ func disc02New(c context.Context, research bool) (*disc02Fixture, error) {
 		if err != nil {
 			return f, err
 		}
-		if _, err := tx.Exec(c, string(b));err != nil {
+		if _, err := tx.Exec(c, string(b)); err != nil {
 			return f, err
 		}
 	}
 	if research {
-		pf := protoFixture{schema:f.schema, rawSchema:f.raw, marker:f.marker}
-		if _, err := tx.Exec(c, pf.prototypeDDL());err != nil {
+		pf := protoFixture{schema: f.schema, rawSchema: f.raw, marker: f.marker}
+		if _, err := tx.Exec(c, pf.prototypeDDL()); err != nil {
 			return f, err
 		}
 	}
 	f.commitAttempted = true
-	if err := tx.Commit(c);err != nil {
+	if err := tx.Commit(c); err != nil {
 		return f, err
 	}
 	pc, err := pgxpool.ParseConfig("postgresql://es105@127.0.0.1/es105_test?sslmode=disable")
 	if err != nil {
 		return f, err
 	}
-	path := f.schema+", pg_catalog"
+	path := f.schema + ", pg_catalog"
 	pc.ConnConfig = f.connection(path)
 	pc.MaxConns = 4
 	pc.MinConns = 0
@@ -245,7 +245,7 @@ func (f *disc02Fixture) cleanup() error {
 	defer cancel()
 	if f.pool != nil {
 		done := make(chan struct{})
-		go func(){ f.pool.Close(); close(done) }()
+		go func() { f.pool.Close(); close(done) }()
 		select {
 		case <-done:
 		case <-c.Done():
@@ -269,7 +269,7 @@ func (f *disc02Fixture) cleanup() error {
 	}
 	defer rollbackOwnedTx(c, tx)
 	var role, marker string
-	err = tx.QueryRow(c, "SELECT r.rolname, COALESCE(obj_description(n.oid,'pg_namespace'),'') FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=$1",f.raw).Scan(&role, &marker)
+	err = tx.QueryRow(c, "SELECT r.rolname, COALESCE(obj_description(n.oid,'pg_namespace'),'') FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=$1", f.raw).Scan(&role, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -277,78 +277,90 @@ func (f *disc02Fixture) cleanup() error {
 		return errors.New("cleanup ownership refused")
 	}
 	var n int
-	if err := tx.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()").Scan(&n);err != nil || n != 0 {
+	if err := tx.QueryRow(c, "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()").Scan(&n); err != nil || n != 0 {
 		return errors.New("cleanup live session refused")
 	}
 	if f.research {
-		if _, err := tx.Exec(c, "DROP TRIGGER IF EXISTS es_proto_outbox_after_insert_trg ON "+f.schema+".es_outbox; DROP FUNCTION IF EXISTS "+f.schema+".es_proto_capture_outbox_fn() RESTRICT");err != nil {
+		if _, err := tx.Exec(c, "DROP TRIGGER IF EXISTS es_proto_outbox_after_insert_trg ON "+f.schema+".es_outbox; DROP FUNCTION IF EXISTS "+f.schema+".es_proto_capture_outbox_fn() RESTRICT"); err != nil {
 			return err
 		}
 	}
-	tables := []string{"es_reactor_seed_cursors","es_reactor_deliveries","es_projection_active_generations","es_snapshots","es_checkpoints","es_receipts","es_outbox","es_stored_events","es_stream_heads"}
+	tables := []string{"es_reactor_seed_cursors", "es_reactor_deliveries", "es_projection_active_generations", "es_snapshots", "es_checkpoints", "es_receipts", "es_outbox", "es_stored_events", "es_stream_heads"}
 	if f.research {
-		tables = append([]string{"es_proto_discovery_queue","es_proto_subscriptions","es_proto_tenant_barriers"},tables...)
+		tables = append([]string{"es_proto_discovery_queue", "es_proto_subscriptions", "es_proto_tenant_barriers"}, tables...)
 	}
 	for _, table := range tables {
-		if _, err := tx.Exec(c, "DROP TABLE "+pgx.Identifier{f.raw, table}.Sanitize()+" RESTRICT");err != nil {
+		if _, err := tx.Exec(c, "DROP TABLE "+pgx.Identifier{f.raw, table}.Sanitize()+" RESTRICT"); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(c, "DROP SCHEMA "+f.schema+" RESTRICT");err != nil {
+	if _, err := tx.Exec(c, "DROP SCHEMA "+f.schema+" RESTRICT"); err != nil {
 		return err
 	}
 	return tx.Commit(c)
 }
 
 func disc02Payload(i int) json.RawMessage {
-	prefix := fmt.Sprintf(`{"seed":%d, "event":%d, "pad":"`,disc02Seed, i)
-	return json.RawMessage(prefix+strings.Repeat("x",256-len(prefix)-2)+`"}`)
+	prefix := fmt.Sprintf(`{"seed":%d, "event":%d, "pad":"`, disc02Seed, i)
+	return json.RawMessage(prefix + strings.Repeat("x", 256-len(prefix)-2) + `"}`)
 }
 
 func disc02Names(n int) []string {
 	names := make([]string, n)
 	for i := range names {
-		names[i] = fmt.Sprintf("disc02-sub-%02d",i)
+		names[i] = fmt.Sprintf("disc02-sub-%02d", i)
 	}
 	return names
 }
 
 type disc02Commit struct {
-	First int
-	Count int
-	LatencyNS int64
+	First       int
+	Count       int
+	LatencyNS   int64
 	CompletedNS int64
 }
 
 func disc02Append(c context.Context, p *pgxpool.Pool, s Store, cell disc02Cell, first, end int, versions *[256]int64, start time.Time) ([]disc02Commit, error) {
 	var samples []disc02Commit
-	for i:=first;i<end; {
-		if err:=c.Err();err!=nil{return nil, err}
-		n:=min(64, end-i)
-		stream:=(i/64)%len(versions)
-		k:=AggregateKey{OrganizationID:disc02Org, AggregateType:"disc02",AggregateID:fmt.Sprintf("stream-%03d",stream)}
-		events:=make([]Event, n)
-		for j:=range events {
-			typ:="Eligible"
-			if cell.Match==10 && (i+j)%10!=0 {typ="Excluded"}
-			events[j]=Event{Type:typ, SchemaVersion:1, Payload:disc02Payload(i+j)}
+	for i := first; i < end; {
+		if err := c.Err(); err != nil {
+			return nil, err
 		}
-		id:=fmt.Sprintf("disc02-%d",i)
-		one, cancel:=context.WithTimeout(c, 5*time.Second)
-		began:=time.Now()
-		err:=func()error{
-			tx, err:=p.Begin(one)
-			if err!=nil{return err}
+		n := min(64, end-i)
+		stream := (i / 64) % len(versions)
+		k := AggregateKey{OrganizationID: disc02Org, AggregateType: "disc02", AggregateID: fmt.Sprintf("stream-%03d", stream)}
+		events := make([]Event, n)
+		for j := range events {
+			typ := "Eligible"
+			if cell.Match == 10 && (i+j)%10 != 0 {
+				typ = "Excluded"
+			}
+			events[j] = Event{Type: typ, SchemaVersion: 1, Payload: disc02Payload(i + j)}
+		}
+		id := fmt.Sprintf("disc02-%d", i)
+		one, cancel := context.WithTimeout(c, 5*time.Second)
+		began := time.Now()
+		err := func() error {
+			tx, err := p.Begin(one)
+			if err != nil {
+				return err
+			}
 			defer rollbackOwnedTx(one, tx)
-			if _, err:=s.AppendWithinTx(one, tx, k, ExpectedVersion(versions[stream]), EventMetadata{CommitID:id, CommandID:id, ActorID:"fixture"},events);err!=nil{return err}
-			if err:=s.InsertReceiptWithinTx(one, tx, Receipt{Key:k, CommandID:id, ActorID:"fixture",CanonicalDigest:id, OriginalExpectedVersion:ExpectedVersion(versions[stream]), Outcome:json.RawMessage(`{"ok":true}`)});err!=nil{return err}
+			if _, err := s.AppendWithinTx(one, tx, k, ExpectedVersion(versions[stream]), EventMetadata{CommitID: id, CommandID: id, ActorID: "fixture"}, events); err != nil {
+				return err
+			}
+			if err := s.InsertReceiptWithinTx(one, tx, Receipt{Key: k, CommandID: id, ActorID: "fixture", CanonicalDigest: id, OriginalExpectedVersion: ExpectedVersion(versions[stream]), Outcome: json.RawMessage(`{"ok":true}`)}); err != nil {
+				return err
+			}
 			return tx.Commit(one)
 		}()
 		cancel()
-		if err!=nil{return nil, err}
-		versions[stream]+=int64(n)
-		samples=append(samples, disc02Commit{First:i, Count:n, LatencyNS:time.Since(began).Nanoseconds(), CompletedNS:time.Since(start).Nanoseconds()})
-		i+=n
+		if err != nil {
+			return nil, err
+		}
+		versions[stream] += int64(n)
+		samples = append(samples, disc02Commit{First: i, Count: n, LatencyNS: time.Since(began).Nanoseconds(), CompletedNS: time.Since(start).Nanoseconds()})
+		i += n
 	}
 	return samples, nil
 }
@@ -361,21 +373,25 @@ SELECT (SELECT count(*) FROM expected),(SELECT count(*) FROM actual),
 (SELECT count(*) FROM (SELECT * FROM expected EXCEPT SELECT * FROM actual) a),
 (SELECT count(*) FROM (SELECT * FROM actual EXCEPT SELECT * FROM expected) b)`
 
-type disc02Coverage struct { Expected, Actual, Missing, Extra int64 }
+type disc02Coverage struct{ Expected, Actual, Missing, Extra int64 }
 
-func disc02Check(c context.Context, reader *pgxpool.Conn, names []string)(disc02Coverage, error){
+func disc02Check(c context.Context, reader *pgxpool.Conn, names []string) (disc02Coverage, error) {
 	var v disc02Coverage
-	err:=reader.QueryRow(c, disc02Oracle, names, disc02Org).Scan(&v.Expected, &v.Actual, &v.Missing, &v.Extra)
+	err := reader.QueryRow(c, disc02Oracle, names, disc02Org).Scan(&v.Expected, &v.Actual, &v.Missing, &v.Extra)
 	return v, err
 }
 
 func disc02Write(dir, name string, value any) error {
-	b, err:=json.MarshalIndent(value, "","  ")
-	if err!=nil||len(b)>8<<20{return errors.New("artifact limit")}
-	f, err:=os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err!=nil{return err}
+	b, err := json.MarshalIndent(value, "", "  ")
+	if err != nil || len(b) > 8<<20 {
+		return errors.New("artifact limit")
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
 	defer f.Close()
-	_, err=f.Write(b)
+	_, err = f.Write(b)
 	return err
 }
 
@@ -384,121 +400,209 @@ func TestDisc02Driver(t *testing.T) {
 		t.Log("ES_DISC_02_MEASUREMENTS NOT_RUN (explicit reviewed command required)")
 		return
 	}
-	if *disc02Review==""||os.Getenv("ES_DISC02_PREFLIGHT")!="PASS"||disc02LocalCaps()!=nil {
+	if *disc02Review == "" || os.Getenv("ES_DISC02_PREFLIGHT") != "PASS" || disc02LocalCaps() != nil {
 		t.Fatal("stand safety gate not satisfied")
 	}
-	m, err:=disc02Load(*disc02ManifestPath)
-	if err!=nil{t.Fatal("manifest rejected")}
-	var cell disc02Cell
-	for _, v:=range m.Cells{if v.ID==*disc02CellID{cell=v}}
-	if !disc02Serial(cell) {t.Fatal("NOT_RUN: unsupported cell in current driver slice")}
-	if *disc02Variant!="baseline"&&*disc02Variant!="prototype"||*disc02Lane!="discovery"&&*disc02Lane!="kernel" {t.Fatal("invalid variant/lane")}
-	dir, err:=filepath.Abs(*disc02Output)
-	if err!=nil||filepath.Dir(dir)!="/out"||os.Mkdir(dir, 0700)!=nil{t.Fatal("output directory must be a new child of /out")}
-	if disc02Write(dir, "manifest.json",m)!=nil{t.Fatal("manifest artifact")}
-	start:=time.Now()
-	work, cancel:=context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-	f, err:=disc02New(work, *disc02Variant=="prototype")
-	if f!=nil {t.Cleanup(func(){
-		if err:=f.cleanup();err!=nil{t.Errorf("cleanup refused; retain/discard stand; schema=%s",f.raw);return}
-		if disc02Write(dir, "cleanup.json",map[string]any{"schema":f.raw, "status":"PASS"})!=nil{t.Error("cleanup receipt")}
-	})}
-	if err!=nil{t.Fatal("stand setup refused")}
-	s:=Store{Registry:NewRegistry()}
-	for _, typ:=range []string{"Eligible","Excluded"} {
-		if s.Registry.Register(typ, 1, func(p json.RawMessage)error{if !json.Valid(p){return ErrInvalidEvent};return nil})!=nil{t.Fatal("registry")}
+	m, err := disc02Load(*disc02ManifestPath)
+	if err != nil {
+		t.Fatal("manifest rejected")
 	}
-	names:=disc02Names(cell.Subs)
-	pf:=protoFixture{pool:f.pool, schema:f.schema, rawSchema:f.raw, marker:f.marker}
+	var cell disc02Cell
+	for _, v := range m.Cells {
+		if v.ID == *disc02CellID {
+			cell = v
+		}
+	}
+	if !disc02Serial(cell) {
+		t.Fatal("NOT_RUN: unsupported cell in current driver slice")
+	}
+	if *disc02Variant != "baseline" && *disc02Variant != "prototype" || *disc02Lane != "discovery" && *disc02Lane != "kernel" {
+		t.Fatal("invalid variant/lane")
+	}
+	dir, err := filepath.Abs(*disc02Output)
+	if err != nil || filepath.Dir(dir) != "/out" || os.Mkdir(dir, 0700) != nil {
+		t.Fatal("output directory must be a new child of /out")
+	}
+	if disc02Write(dir, "manifest.json", m) != nil {
+		t.Fatal("manifest artifact")
+	}
+	start := time.Now()
+	work, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	f, err := disc02New(work, *disc02Variant == "prototype")
+	if f != nil {
+		t.Cleanup(func() {
+			if err := f.cleanup(); err != nil {
+				t.Errorf("cleanup refused; retain/discard stand; schema=%s", f.raw)
+				return
+			}
+			if disc02Write(dir, "cleanup.json", map[string]any{"schema": f.raw, "status": "PASS"}) != nil {
+				t.Error("cleanup receipt")
+			}
+		})
+	}
+	if err != nil {
+		t.Fatal("stand setup refused")
+	}
+	s := Store{Registry: NewRegistry()}
+	for _, typ := range []string{"Eligible", "Excluded"} {
+		if s.Registry.Register(typ, 1, func(p json.RawMessage) error {
+			if !json.Valid(p) {
+				return ErrInvalidEvent
+			}
+			return nil
+		}) != nil {
+			t.Fatal("registry")
+		}
+	}
+	names := disc02Names(cell.Subs)
+	pf := protoFixture{pool: f.pool, schema: f.schema, rawSchema: f.raw, marker: f.marker}
 	if f.research {
-		for _, name:=range names {if _, err:=protoRegisterSubscription(work, f.pool, disc02Org, name, []string{"Eligible"});err!=nil{t.Fatal("registration")}}
-		if pf.dropCaptureTrigger(work)!=nil{t.Fatal("setup capture disable")}
+		for _, name := range names {
+			if _, err := protoRegisterSubscription(work, f.pool, disc02Org, name, []string{"Eligible"}); err != nil {
+				t.Fatal("registration")
+			}
+		}
+		if pf.dropCaptureTrigger(work) != nil {
+			t.Fatal("setup capture disable")
+		}
 	}
 	var versions [256]int64
-	if _, err:=disc02Append(work, f.pool, s, cell, 0, cell.History, &versions, start);err!=nil{t.Fatal("history setup incomplete")}
+	if _, err := disc02Append(work, f.pool, s, cell, 0, cell.History, &versions, start); err != nil {
+		t.Fatal("history setup incomplete")
+	}
 	// Same accelerated precovered history on both variants; never use this
 	// SQL for the measured live pairs. No direct insertion of source events.
-	if _, err:=f.pool.Exec(work, "INSERT INTO es_reactor_deliveries(reactor, event_id, status, attempts) SELECT n, e.event_id,'delivered',1 FROM es_stored_events e JOIN es_outbox o USING(event_id) CROSS JOIN unnest($1::text[]) n WHERE e.org_id=$2 AND e.event_type='Eligible'",names, disc02Org);err!=nil{t.Fatal("precovered history")}
-	if f.research && pf.installCaptureTrigger(work)!=nil{t.Fatal("setup capture enable")}
-	reader, err:=f.pool.Acquire(work)
-	if err!=nil{t.Fatal("independent observer")}
-	defer reader.Release()
-	v, err:=disc02Check(work, reader, names)
-	if err!=nil||v.Missing!=0||v.Extra!=0{t.Fatal("setup eligibility oracle")}
-	if f.research {assertPrototypeCompletenessInvariant(t, f.pool, disc02Org)}
-	reactors:=make([]Reactor, len(names))
-	for i, name:=range names {
-		reactors[i]=Reactor{Name:name, OrganizationID:disc02Org, EventTypes:[]string{"Eligible"},Store:s, Handle:func(context.Context, EventEnvelope)error{return nil},DisableHistoricalSeeding:f.research}
+	if _, err := f.pool.Exec(work, "INSERT INTO es_reactor_deliveries(reactor, event_id, status, attempts) SELECT n, e.event_id,'delivered',1 FROM es_stored_events e JOIN es_outbox o USING(event_id) CROSS JOIN unnest($1::text[]) n WHERE e.org_id=$2 AND e.event_type='Eligible'", names, disc02Org); err != nil {
+		t.Fatal("precovered history")
 	}
-	step:=func(c context.Context)(int, int, error){
-		scanned, inserted:=0, 0
+	if f.research && pf.installCaptureTrigger(work) != nil {
+		t.Fatal("setup capture enable")
+	}
+	reader, err := f.pool.Acquire(work)
+	if err != nil {
+		t.Fatal("independent observer")
+	}
+	defer reader.Release()
+	v, err := disc02Check(work, reader, names)
+	if err != nil || v.Missing != 0 || v.Extra != 0 {
+		t.Fatal("setup eligibility oracle")
+	}
+	if f.research {
+		assertPrototypeCompletenessInvariant(t, f.pool, disc02Org)
+	}
+	reactors := make([]Reactor, len(names))
+	for i, name := range names {
+		reactors[i] = Reactor{Name: name, OrganizationID: disc02Org, EventTypes: []string{"Eligible"}, Store: s, Handle: func(context.Context, EventEnvelope) error { return nil }, DisableHistoricalSeeding: f.research}
+	}
+	step := func(c context.Context) (int, int, error) {
+		scanned, inserted := 0, 0
 		if f.research {
-			rep, err:=protoDiscoverOneStep(c, f.pool, disc02Org, protoFanOutBudget{MaxSubscriptions:64, MaxDeliveries:64, TxTimeout:5*time.Second})
-			if err!=nil{return 0, 0, err}
-			scanned, inserted=rep.ScannedSubs, rep.InsertedDeliveries
+			rep, err := protoDiscoverOneStep(c, f.pool, disc02Org, protoFanOutBudget{MaxSubscriptions: 64, MaxDeliveries: 64, TxTimeout: 5 * time.Second})
+			if err != nil {
+				return 0, 0, err
+			}
+			scanned, inserted = rep.ScannedSubs, rep.InsertedDeliveries
 		}
-		for _, r:=range reactors {
-			if *disc02Lane=="kernel" {
-				rep, err:=r.TickOnce(c, f.pool)
-				if err!=nil{return 0, 0, err}
-				scanned+=rep.Seed.Scanned;inserted+=rep.Seed.Inserted
+		for _, r := range reactors {
+			if *disc02Lane == "kernel" {
+				rep, err := r.TickOnce(c, f.pool)
+				if err != nil {
+					return 0, 0, err
+				}
+				scanned += rep.Seed.Scanned
+				inserted += rep.Seed.Inserted
 			} else if !f.research {
-				tx, err:=f.pool.Begin(c)
-				if err!=nil{return 0, 0, err}
-				rep, err:=seedReactorDeliveriesWithinTx(c, tx, r)
-				if err==nil{err=tx.Commit(c)}
+				tx, err := f.pool.Begin(c)
+				if err != nil {
+					return 0, 0, err
+				}
+				rep, err := seedReactorDeliveriesWithinTx(c, tx, r)
+				if err == nil {
+					err = tx.Commit(c)
+				}
 				_ = tx.Rollback(c)
-				if err!=nil{return 0, 0, err}
-				scanned+=rep.Scanned;inserted+=rep.Inserted
+				if err != nil {
+					return 0, 0, err
+				}
+				scanned += rep.Scanned
+				inserted += rep.Inserted
 			}
 		}
 		return scanned, inserted, nil
 	}
 	// One observed idle scheduling cycle, not an assertion of full-pass cost.
-	idle:=time.Now()
-	_, _, err=step(work)
-	if err!=nil{t.Fatal("idle tick")}
-	idleNS:=time.Since(idle).Nanoseconds()
-	appendStart:=time.Now()
-	samples, err:=disc02Append(work, f.pool, s, cell, cell.History, cell.History+cell.Live, &versions, start)
-	if err!=nil{t.Fatal("live append incomplete")}
-	appendNS:=time.Since(appendStart).Nanoseconds()
-	if disc02Write(dir, "append.json",samples)!=nil{t.Fatal("append samples")}
+	idle := time.Now()
+	_, _, err = step(work)
+	if err != nil {
+		t.Fatal("idle tick")
+	}
+	idleNS := time.Since(idle).Nanoseconds()
+	appendStart := time.Now()
+	samples, err := disc02Append(work, f.pool, s, cell, cell.History, cell.History+cell.Live, &versions, start)
+	if err != nil {
+		t.Fatal("live append incomplete")
+	}
+	appendNS := time.Since(appendStart).Nanoseconds()
+	if disc02Write(dir, "append.json", samples) != nil {
+		t.Fatal("append samples")
+	}
 	var src, box int64
-	if err:=reader.QueryRow(work, "SELECT (SELECT count(*) FROM es_stored_events),(SELECT count(*) FROM es_outbox)").Scan(&src, &box);err!=nil||src!=int64(cell.History+cell.Live)||box!=src{t.Fatal("source/outbox cardinality")}
+	if err := reader.QueryRow(work, "SELECT (SELECT count(*) FROM es_stored_events),(SELECT count(*) FROM es_outbox)").Scan(&src, &box); err != nil || src != int64(cell.History+cell.Live) || box != src {
+		t.Fatal("source/outbox cardinality")
+	}
 	cancel()
-	drain, cancelDrain:=context.WithTimeout(context.Background(), 120*time.Second)
+	drain, cancelDrain := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancelDrain()
-	drainStart:=time.Now()
+	drainStart := time.Now()
 	var scanned, inserted, cycles int64
 	var observerNS int64
 	for {
-		if drain.Err()!=nil{t.Fatal("NOT_RUN: drain deadline, no completed result")}
-		one, end:=context.WithTimeout(drain, 5*time.Second)
-		sc, ins, err:=step(one)
+		if drain.Err() != nil {
+			t.Fatal("NOT_RUN: drain deadline, no completed result")
+		}
+		one, end := context.WithTimeout(drain, 5*time.Second)
+		sc, ins, err := step(one)
 		end()
-		if err!=nil{t.Fatal("discovery/claim step failed")}
-		scanned+=int64(sc);inserted+=int64(ins);cycles++
-		observe:=time.Now()
-		v, err=disc02Check(drain, reader, names)
-		observerNS+=time.Since(observe).Nanoseconds()
-		if err!=nil||v.Extra!=0||v.Expected>1100000||v.Actual>1100000{t.Fatal("eligibility or pair cap")}
-		if v.Missing!=0{continue}
-		if *disc02Lane=="kernel" {
+		if err != nil {
+			t.Fatal("discovery/claim step failed")
+		}
+		scanned += int64(sc)
+		inserted += int64(ins)
+		cycles++
+		observe := time.Now()
+		v, err = disc02Check(drain, reader, names)
+		observerNS += time.Since(observe).Nanoseconds()
+		if err != nil || v.Extra != 0 || v.Expected > 1100000 || v.Actual > 1100000 {
+			t.Fatal("eligibility or pair cap")
+		}
+		if v.Missing != 0 {
+			continue
+		}
+		if *disc02Lane == "kernel" {
 			var pending int64
-			if err:=reader.QueryRow(drain, "SELECT count(*) FROM es_reactor_deliveries WHERE status<>'delivered'").Scan(&pending);err!=nil{t.Fatal("delivery status")}
-			if pending!=0{continue}
+			if err := reader.QueryRow(drain, "SELECT count(*) FROM es_reactor_deliveries WHERE status<>'delivered'").Scan(&pending); err != nil {
+				t.Fatal("delivery status")
+			}
+			if pending != 0 {
+				continue
+			}
 		}
 		if f.research {
 			var queued int
-			if err:=reader.QueryRow(drain, "SELECT count(*) FROM es_proto_discovery_queue").Scan(&queued);err!=nil{t.Fatal("queue status")}
-			if queued!=0{continue}
+			if err := reader.QueryRow(drain, "SELECT count(*) FROM es_proto_discovery_queue").Scan(&queued); err != nil {
+				t.Fatal("queue status")
+			}
+			if queued != 0 {
+				continue
+			}
 			assertPrototypeCompletenessInvariant(t, f.pool, disc02Org)
 		}
 		break
 	}
-	result:=map[string]any{"cell":cell.ID, "variant":*disc02Variant, "lane":*disc02Lane, "idle_cycle_ns":idleNS, "append_ns":appendNS, "drain_ns":time.Since(drainStart).Nanoseconds(),"observer_ns":observerNS, "cycles":cycles, "scanned_native_units":scanned, "inserted":inserted, "coverage":v, "elapsed_ns":time.Since(start).Nanoseconds(),"unavailable_metrics":[]string{"per-pair discovery latency","candidate attempts/conflicts","WAL/vacuum/EXPLAIN","RSS/lock sampling"}}
-	if disc02Write(dir, "run.json",result)!=nil{t.Fatal("result artifact")}
+	result := map[string]any{"cell": cell.ID, "variant": *disc02Variant, "lane": *disc02Lane, "idle_cycle_ns": idleNS, "append_ns": appendNS, "drain_ns": time.Since(drainStart).Nanoseconds(), "observer_ns": observerNS, "cycles": cycles, "scanned_native_units": scanned, "inserted": inserted, "coverage": v, "elapsed_ns": time.Since(start).Nanoseconds(), "unavailable_metrics": []string{"per-pair discovery latency", "candidate attempts/conflicts", "WAL/vacuum/EXPLAIN", "RSS/lock sampling"}}
+	if disc02Write(dir, "run.json", result) != nil {
+		t.Fatal("result artifact")
+	}
 	t.Log("ES_DISC_02_TRIAL_COMPLETE")
 }
