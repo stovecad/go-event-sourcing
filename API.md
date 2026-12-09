@@ -106,7 +106,7 @@ Follow the [migration 0008 upgrade and rollback checklist](INTEGRATION_EVENTS_UP
 
 ## Durable timers (opt-in v0.5.0 API)
 
-See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; published v0.5.0 adds 0009; v0.6.0 and v0.7.0 preserve its bytes. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
+See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; published v0.5.0 adds 0009; v0.6.0, v0.7.0 and v0.8.0 preserve its bytes. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
 
 ## Process Manager State (application recipe)
 
@@ -182,3 +182,7 @@ recovery without the original expected version fails closed. No new public
 API, scheduler, DDL or dependency; all ten migrations remain unchanged.
 Provider durable idempotency and irrevocable no-effect evidence are application
 requirements, not external exactly-once or autonomous liveness guarantees.
+
+## Operational observability (opt-in v0.8.0 API)
+
+The optional standard-library-only `observe` package exposes `NewRecorder`, `Enabled`, `Start`, `Capture`, `Emit` and `Observation.Values`. See [the exact typed schema, allowed pairs and placement contract](observe/README.md). Capture existing results with a monotonic stamp; invalid shapes drop whole. Emit only outside the enclosing physical transaction and lease-sensitive path. Caller authorization, physical commit/rollback/unknown classification, bounded samples and separate authorized reconciliation remain mandatory. No automatic instrumentation, exporter, runtime or migration. Observations never authorize retry or establish durable effects. See the [compiled example](observe/example_test.go) and [release notes](RELEASE_NOTES_v0.8.0.md).

@@ -2,7 +2,7 @@
 
 ## Before upgrading
 
-This guide covers the published v0.4.0 integration-event slice. For v0.5.0, follow the [0009 timer upgrade guide](DURABLE_TIMERS_UPGRADE.md) after this migration; for v0.6.0 or v0.7.0 then follow [0010 Inbox upgrade](DURABLE_INBOX_UPGRADE.md). Use only a qualified, published module/checkout in production. Rehearse with the actual application's migration runner, role grants, command serialization and backup/restore procedure in a disposable environment. The library distributes SQL via MigrationSQL; it does not run migrations or maintain the ledger.
+This guide covers the published v0.4.0 integration-event slice. For v0.5.0, follow the [0009 timer upgrade guide](DURABLE_TIMERS_UPGRADE.md) after this migration; for v0.6.0, v0.7.0 or v0.8.0 then follow [0010 Inbox upgrade](DURABLE_INBOX_UPGRADE.md). Use only a qualified, published module/checkout in production. Rehearse with the actual application's migration runner, role grants, command serialization and backup/restore procedure in a disposable environment. The library distributes SQL via MigrationSQL; it does not run migrations or maintain the ledger.
 
 - Fresh v0.4.0 installations: apply 0001–0008 in order in each intended schema.
 - v0.2.0/v0.3.0 installations: verify all seven recorded migration checksums and apply 0008 exactly once. Do not replay or edit 0001–0007.

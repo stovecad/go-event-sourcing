@@ -1,6 +1,6 @@
 # Operational observability (opt-in)
 
-The `observe` subpackage is an optional, standard-library-only value and recorder contract. It does not instrument existing calls automatically, modify the Store/Projector/Reactor/TimerWorker, own transactions, start a worker, read a database, export metrics or require an SDK. Applications select a logical invocation and compose existing API results. See the [accepted contract](https://github.com/stovecad/go-event-sourcing/issues/45#issuecomment-7553418307) and [numeric-shape addendum](https://github.com/stovecad/go-event-sourcing/issues/45#issuecomment-7554773101). This is a master/development feature; do not assume the previously published v0.7.0 module contains it.
+The `observe` subpackage is an optional, standard-library-only value and recorder contract. It does not instrument existing calls automatically, modify the Store/Projector/Reactor/TimerWorker, own transactions, start a worker, read a database, export metrics or require an SDK. Applications select a logical invocation and compose existing API results. See the [accepted contract](https://github.com/stovecad/go-event-sourcing/issues/45#issuecomment-7553418307) and [numeric-shape addendum](https://github.com/stovecad/go-event-sourcing/issues/45#issuecomment-7554773101). This guide describes v0.8.0; use that pin only after verified publication. The published v0.7.0 module does not contain it. See the [release notes and benchmark limits](../RELEASE_NOTES_v0.8.0.md) and [compiled recorder example](example_test.go).
 
 ## API and placement
 
