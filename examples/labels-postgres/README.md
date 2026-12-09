@@ -78,7 +78,7 @@ committed version: 1; replayed labels: [example]; receipt: 1; outbox: 1
 Never use a shared or production database. The example refuses non-loopback
 configuration, the wrong database/role, missing disposable consent or a server
 other than PostgreSQL 16. It creates a randomly named schema and explicitly
-applies all eight numbered migrations via `MigrationSQL` in order for the v0.4.0 candidate (the v0.3.0 tagged example applies seven). Use the checkout matching the installed module. Each
+applies all nine numbered migrations via `MigrationSQL` in order for the v0.5.0 candidate (the v0.4.0 tagged example applies eight and v0.3.0 applies seven). Use the checkout matching the installed module. Each
 transaction sets its own search path with no public-schema fallback. Cleanup
 drops only the schema's known tables using RESTRICT, not CASCADE. If setup or
 cleanup has an uncertain outcome, discard the disposable database; never
@@ -115,4 +115,4 @@ deliver an outbox message, promise exactly-once effects or implement a
 general-purpose command bus. See [API](../../API.md) and
 [limitations](../../LIMITATIONS.md).
 
-On the Durable Timers development candidate, the same fixture also applies additive 0009; the published v0.4.0 tagged example applies eight.
+The v0.5.0 fixture includes additive 0009 for schema completeness; this example still demonstrates the original labels transaction, not a scheduled command worker. See [Durable Timers](../../DURABLE_TIMERS.md) for the opt-in contract.

@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased — v0.4.0 candidate
+## Unreleased — v0.5.0 candidate
 
-Bounded Contexts & Integration Events; not published yet.
+Durable Timers & Scheduled Commands; not published yet.
+
+### Added
+
+- Opt-in transactional schedule, cancel, reschedule and dead-generation redrive (#30/#31); retained immutable generation/command identities, bounded claim and expiry sweep, capped retry and fresh post-lock database-time fencing. The application owns ticks, authority, audit, command transactions and receipts.
+- Additive `0009_durable_timers.sql`: timer table and indexes only, required before any valid timer API including empty claim; migrations 0001–0008 unchanged. No history backfill or timer GC.
+
+### Compatibility and safety
+
+- Legacy APIs and dependencies unchanged; actual pinned v0.3.0 integration-event compatibility probe and v0.4.0 expanded-0009 upgrade probe passed. Old writers omit timers. Last-mutation completion fence, full rollback on any error, original authorized receipt recovery, no repair or substituted acknowledgment. Preserve all identities/history/obligations on binary rollback; reverse DDL only empty, never activated under migration and exclusive locks.
+- Actual [functional master PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48219224190) passed. Synthetic lost ACK and controlled SQL clock sample do not establish real network-fault or host-clock-reversal behavior. No scheduler service, Process Manager State, Inbox, Saga, transport, external exactly-once or production claim. See [release notes](RELEASE_NOTES_v0.5.0.md) and [0009 upgrade/rollback](DURABLE_TIMERS_UPGRADE.md). Final release qualification and publication remain separate.
+
+## v0.4.0 — 2026-12-09
+
+Published: [v0.4.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.4.0). Bounded Contexts & Integration Events.
 
 ### Added
 
@@ -14,7 +28,7 @@ Bounded Contexts & Integration Events; not published yet.
 
 - Go 1.25.0 minimum, dependency pins and legacy Store/Append/Receipt/Outbox/Reactor behavior unchanged. Actual independently built v0.3.0 writer/reader tested on the upgraded schema. Old writers omit intents; fence and upgrade all relevant writers before promising completeness.
 - Caller owns authorization, full rollback on any error, receipt/fence recovery and external deduplication. Retain committed integration rows on binary rollback; empty-only reverse DDL under lock. No broker, exactly-once delivery, automatic schema authorization, real network-fault or production rollout claim.
-- Real PG16/race and locked consumer qualification passed on [functional master](https://github.com/stovecad/go-event-sourcing/actions/runs/48133678953). Final documentation and public release acquisition remain separate gates. See [release notes](RELEASE_NOTES_v0.4.0.md) and [0008 upgrade/rollback](INTEGRATION_EVENTS_UPGRADE.md). Discovery research and future Durable Timers/Process Managers excluded.
+- Real PG16/race and locked consumer qualification passed on [functional master](https://github.com/stovecad/go-event-sourcing/actions/runs/48133678953). Final release CI [48195696386](https://github.com/stovecad/go-event-sourcing/actions/runs/48195696386) passed. See [release notes](RELEASE_NOTES_v0.4.0.md) and [0008 upgrade/rollback](INTEGRATION_EVENTS_UPGRADE.md). Discovery research and future Durable Timers/Process Managers excluded.
 
 ## v0.3.0 — 2026-12-08
 
