@@ -77,6 +77,25 @@ func restore(ctx context.Context, tx pgx.Tx, s scope, store es.Store) (*es.Aggre
 		remainingEvents -= page.Applied
 		remainingBytes -= page.PayloadBytes
 		if page.Complete {
+			// The public page API also accepts an existing head at zero.
+			// This recipe does not. An empty replay is publishable only
+			// when a single fresh statement observes neither head nor events.
+			// A concurrent create visible here is conservatively rejected;
+			// no lock or write is needed in a standalone read-only restore.
+			if root.Version() == 0 {
+				var exists bool
+				err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM es_stream_heads
+WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3)
+OR EXISTS(SELECT 1 FROM es_stored_events
+WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3)`,
+					s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID).Scan(&exists)
+				if err != nil {
+					return nil, err
+				}
+				if exists {
+					return nil, inconsistent
+				}
+			}
 			v, err := root.State()
 			if err != nil || v.Scope != s || !v.valid() {
 				return nil, inconsistent
@@ -334,8 +353,17 @@ func stage(ctx context.Context, tx pgx.Tx, store es.Store, s scope, c command, a
 	}
 	result := staged{root: root, claim: claim, result: outcome{State: after, Version: head, Kind: c.Kind}}
 	if c.Kind == observe {
-		_, e, err := historical(ctx, tx, s, head)
+		ch, e, err := historical(ctx, tx, s, head)
 		if err != nil {
+			return staged{}, err
+		}
+		if ch.After != after || e.EventID < 1 {
+			return staged{}, inconsistent
+		}
+		// Same evidence as duplicate recovery: the retained generation
+		// must exist and its immutable command must match. Its status
+		// need not be active, and Observe never changes a timer.
+		if _, err := timerEvidence(ctx, tx, after); err != nil {
 			return staged{}, err
 		}
 		result.result.EventID = e.EventID

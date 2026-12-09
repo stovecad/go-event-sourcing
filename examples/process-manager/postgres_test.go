@@ -99,6 +99,52 @@ func expect(t *testing.T, ctx context.Context, q queryer, want totals) {
 	}
 }
 
+// Exact full scoped rows, not counts or selected fields. One statement
+// snapshot and stable ordering (fixture connections share time zone).
+// Projector checkpoint writes and identity sequence gaps are intentionally
+// excluded: neither represents a durable process mutation.
+func inventory(t *testing.T, ctx context.Context, q queryer, s scope) string {
+	t.Helper()
+	var value string
+	err := q.QueryRow(ctx, `WITH events AS (
+ SELECT * FROM es_stored_events WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3
+)
+SELECT jsonb_build_object(
+ 'heads', COALESCE((SELECT jsonb_agg(to_jsonb(h) ORDER BY h.head_version) FROM es_stream_heads h
+  WHERE h.org_id=$1 AND h.aggregate_type=$2 AND h.aggregate_id=$3),'[]'::jsonb),
+ 'events', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.stream_version) FROM events e),'[]'::jsonb),
+ 'outbox', COALESCE((SELECT jsonb_agg(to_jsonb(o) ORDER BY e.stream_version,o.outbox_id)
+  FROM es_outbox o JOIN events e ON e.event_id=o.event_id),'[]'::jsonb),
+ 'intents', COALESCE((SELECT jsonb_agg(to_jsonb(i) ORDER BY e.stream_version,i.integration_ordinal)
+  FROM es_integration_events i JOIN events e ON e.event_id=i.source_event_id),'[]'::jsonb),
+ 'receipts', COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.command_id) FROM es_receipts r
+  WHERE r.org_id=$1 AND r.aggregate_type=$2 AND r.aggregate_id=$3),'[]'::jsonb),
+ 'timers', COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.generation) FROM es_timers t
+  WHERE t.producer_context=$4 AND t.org_id=$1 AND t.timer_id=$5),'[]'::jsonb)
+)::text`, s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, s.Context, s.timer().Key.TimerID).Scan(&value)
+	if err != nil {
+		t.Fatal("exact inventory", err)
+	}
+	return value
+}
+
+func unchanged(t *testing.T, ctx context.Context, q queryer, s scope, want string) {
+	t.Helper()
+	if got := inventory(t, ctx, q, s); got != want {
+		t.Fatal("exact scoped durable rows changed")
+	}
+}
+
+func headIs(t *testing.T, ctx context.Context, q queryer, s scope, want int64) {
+	t.Helper()
+	var got int64
+	err := q.QueryRow(ctx, `SELECT head_version FROM es_stream_heads
+WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3`, s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID).Scan(&got)
+	if err != nil || got != want {
+		t.Fatalf("head_version: %d want %d: %v", got, want, err)
+	}
+}
+
 func status(t *testing.T, ctx context.Context, q queryer, ref es.TimerRef, want string) {
 	t.Helper()
 	var got string
@@ -181,6 +227,8 @@ func TestPM01BAtomicLifecycle(t *testing.T) {
 	if _, err := execute(ctx, p, store, s, cmd("stale", observe, 2, es.TimerRef{}, ""), allowed(s), nil); !errors.Is(err, es.ErrVersionConflict) {
 		t.Fatal("stale no-op", err)
 	}
+	beforeReplay := inventory(t, ctx, p, s)
+	headIs(t, ctx, p, s, 3)
 	// Restart with a new registry/root, read only, no mapping or scheduling.
 	read, err := p.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -197,6 +245,7 @@ func TestPM01BAtomicLifecycle(t *testing.T) {
 	if err := read.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	unchanged(t, ctx, p, s, beforeReplay)
 	projector := es.Projector{Name: "reservation-read", Generation: 1, AggregateType: s.Key.AggregateType, Store: store,
 		Apply: func(_ context.Context, _ pgx.Tx, k es.AggregateKey, page []es.EventEnvelope) error {
 			for _, e := range page {
@@ -222,6 +271,9 @@ AND convert_from(i.payload,'UTF8')::jsonb->>'Phase'=e.payload->'After'->>'Phase'
 	if err != nil || valid != 3 {
 		t.Fatal("original mapped intents", valid, err)
 	}
+	unchanged(t, ctx, p, s, beforeReplay)
+	headIs(t, ctx, p, s, 3)
+	t.Log("PM01B_P2_C_REPLAY_EXACT_ROWS PASS")
 	t.Log("PM01B_ATOMIC_LIFECYCLE_REPLAY PASS")
 }
 
@@ -274,6 +326,8 @@ func TestPM01BPostAppendRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeRollback := inventory(t, ctx, p, s)
+	headIs(t, ctx, p, s, 1)
 	tx := begin(t, ctx, p)
 	if _, err := stage(ctx, tx, store, s, cmd("confirm", confirm, 1, first.State.Ref, ""), allowed(s), nil); !errors.Is(err, es.ErrTimerConflict) {
 		t.Fatal("post-append timer conflict", err)
@@ -283,12 +337,17 @@ func TestPM01BPostAppendRollback(t *testing.T) {
 		t.Fatal("expected healthy transaction", err)
 	}
 	expect(t, ctx, tx, totals{1, 2, 2, 2, 1, 1})
+	headIs(t, ctx, tx, s, 2)
 	expect(t, ctx, p, totals{1, 1, 1, 1, 1, 1})
+	unchanged(t, ctx, p, s, beforeRollback)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	expect(t, ctx, p, totals{1, 1, 1, 1, 1, 1})
 	status(t, ctx, p, first.State.Ref, "cancelled")
+	headIs(t, ctx, p, s, 1)
+	unchanged(t, ctx, p, s, beforeRollback)
+	t.Log("PM01B_P2_C_POST_APPEND_EXACT_ROLLBACK PASS")
 	t.Log("PM01B_POST_APPEND_HEALTHY_ROLLBACK PASS")
 }
 
@@ -321,13 +380,17 @@ func TestPM01BFinalFenceRollback(t *testing.T) {
 	first := run(t, ctx, p, store, s, cmd("first", start, 0, es.TimerRef{}, past), nil)
 	cl := claimDue(t, ctx, p, worker(s, time.Second))
 	c := cmd(cl.CommandID(), expire, 1, cl.Ref(), past)
+	beforeRollback := inventory(t, ctx, p, s)
+	headIs(t, ctx, p, s, 1)
 	tx := begin(t, ctx, p)
 	pending := prepare(t, ctx, tx, store, s, c, cl)
 	if pending.root.Version() != 1 || pending.result.Version != 2 {
 		t.Fatal("not tentative")
 	}
 	expect(t, ctx, tx, totals{1, 2, 2, 2, 2, 1})
+	headIs(t, ctx, tx, s, 2)
 	expect(t, ctx, p, totals{1, 1, 1, 1, 1, 1})
+	unchanged(t, ctx, p, s, beforeRollback)
 	// Hold the valid process/stream/timer lock order, wait across the actual
 	// persisted DB-clock lease expiry; never mutate the lease or bypass fence.
 	_, err := tx.Exec(ctx, `SELECT pg_sleep((GREATEST(0,EXTRACT(EPOCH FROM (lease_until-clock_timestamp())))+0.02)::double precision)
@@ -348,6 +411,12 @@ FROM es_timers WHERE producer_context=$1 AND org_id=$2 AND timer_id=$3 AND gener
 	}
 	expect(t, ctx, p, totals{1, 1, 1, 1, 1, 1})
 	status(t, ctx, p, first.State.Ref, "inflight")
+	headIs(t, ctx, p, s, 1)
+	unchanged(t, ctx, p, s, beforeRollback)
+	if pending.root.Version() != 1 || len(pending.root.PendingEvents()) != 1 {
+		t.Fatal("lost fence acknowledged tentative root")
+	}
+	t.Log("PM01B_P2_C_FINAL_FENCE_EXACT_ROLLBACK PASS")
 	fresh := claimDue(t, ctx, p, worker(s, time.Minute))
 	if fresh.Ref() != cl.Ref() || fresh.CommandID() != c.ID || fresh.Attempt() != 2 {
 		t.Fatal("same generation reclaim")
