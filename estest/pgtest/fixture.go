@@ -20,12 +20,13 @@ var migrations = []string{
 	"0001_init.sql", "0002_snapshots.sql", "0003_projection_generations.sql",
 	"0004_reactors.sql", "0005_reactor_seed_scan.sql", "0006_reactor_inflight_lease_idx.sql",
 	"0007_reactor_seed_pass_ceiling.sql", "0008_integration_events.sql",
+	"0009_durable_timers.sql",
 }
 
 // Drop only known tables in reverse dependency order; owned identity
 // sequences/indexes follow their tables. Unknown objects are not adopted.
 var tables = []string{
-	"es_integration_events",
+	"es_timers", "es_integration_events",
 	"es_reactor_seed_cursors", "es_reactor_deliveries", "es_projection_active_generations",
 	"es_snapshots", "es_checkpoints", "es_receipts", "es_outbox", "es_stored_events", "es_stream_heads",
 }
@@ -314,7 +315,7 @@ func (f *fixture) cleanup() error {
 }
 
 // Open returns an actual fixture-owned pool in a unique schema containing
-// all eight migrations. Requires a dedicated disposable local PG16 instance,
+// all nine migrations. Requires a dedicated disposable local PG16 instance,
 // PG_URL and ES105_DISPOSABLE_ONLY=1. Missing PG_URL skips only if
 // ES105_REQUIRE_PG!=1; all unsafe/nonempty invalid configurations fail.
 //

@@ -1,0 +1,156 @@
+// Built only as a separate consumer pinned to v0.4.0 by scripts/qualify.sh.
+// This executable never creates or drops a schema or mutates connection pools.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	es "github.com/stovecad/go-event-sourcing"
+)
+
+func run() error {
+	if len(os.Args) != 3 || os.Getenv("ES105_DISPOSABLE_ONLY") != "1" {
+		return errors.New("unsafe fixture invocation")
+	}
+	schema, marker := os.Args[1], os.Args[2]
+	if !regexp.MustCompile(`^es_pgtest_[0-9a-f]{32}$`).MatchString(schema) || !regexp.MustCompile(`^es_pgtest_owned:[0-9a-f]{32}$`).MatchString(marker) {
+		return errors.New("fixture identity")
+	}
+	cfg, err := pgx.ParseConfig(os.Getenv("PG_URL"))
+	if err != nil {
+		return errors.New("fixture config")
+	}
+	loopback := func(host string) bool {
+		ip := net.ParseIP(host)
+		return host == "localhost" || ip != nil && ip.IsLoopback()
+	}
+	if cfg.Database != "es105_test" || cfg.User != "es105" || len(cfg.RuntimeParams) != 0 || !loopback(cfg.Host) {
+		return errors.New("unsafe fixture config")
+	}
+	for _, f := range cfg.Fallbacks {
+		if !loopback(f.Host) {
+			return errors.New("unsafe fixture fallback")
+		}
+	}
+	cfg.ConnectTimeout = 3 * time.Second
+	cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) {
+		if host == "localhost" {
+			return []string{"127.0.0.1", "::1"}, nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return []string{host}, nil
+		}
+		return nil, errors.New("unsafe fixture host")
+	}
+	path := pgx.Identifier{schema}.Sanitize() + ", pg_catalog"
+	cfg.RuntimeParams = map[string]string{"search_path": path, "application_name": schema, "statement_timeout": "5000", "lock_timeout": "2000"}
+	c, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	connect := func() (*pgx.Conn, error) {
+		conn, err := pgx.ConnectConfig(c, cfg.Copy())
+		if err != nil {
+			return nil, errors.New("fixture connection")
+		}
+		var db, role, session, actualSchema, actualPath, actualMarker, owner, app string
+		var major int
+		var upgraded bool
+		err = conn.QueryRow(c, "SELECT current_database(),current_user,session_user,current_schema(),current_setting('search_path'),current_setting('application_name'),current_setting('server_version_num')::int/10000,pg_catalog.obj_description(n.oid,'pg_namespace'),r.rolname,(to_regclass($2) IS NOT NULL AND to_regclass($3) IS NOT NULL) FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles r ON r.oid=n.nspowner WHERE n.nspname=$1", schema, pgx.Identifier{schema, "es_integration_events"}.Sanitize(), pgx.Identifier{schema, "es_timers"}.Sanitize()).Scan(&db, &role, &session, &actualSchema, &actualPath, &app, &major, &actualMarker, &owner, &upgraded)
+		peer, ok := conn.PgConn().Conn().RemoteAddr().(*net.TCPAddr)
+		if err != nil || !ok || !peer.IP.IsLoopback() || db != "es105_test" || role != "es105" || session != role || owner != role || actualSchema != schema || actualPath != path || app != schema || actualMarker != marker || major != 16 || !upgraded {
+			_ = conn.Close(c)
+			return nil, errors.New("actual fixture identity")
+		}
+		return conn, nil
+	}
+	one, err := connect()
+	if err != nil {
+		return err
+	}
+	defer one.Close(c)
+	two, err := connect()
+	if err != nil {
+		return err
+	}
+	defer two.Close(c)
+	type label struct {
+		Name string `json:"name"`
+	}
+	reg := es.NewRegistry()
+	codec := es.TypedEventCodec[label]{Type: "LabelAdded", SchemaVersion: 1, Validate: func(v label) error {
+		if v.Name == "" {
+			return es.ErrInvalidEvent
+		}
+		return nil
+	}}
+	if err := codec.Register(reg); err != nil {
+		return err
+	}
+	s := es.Store{Registry: reg}
+	k := es.AggregateKey{OrganizationID: "tenant", AggregateType: "labels", AggregateID: "one"}
+	read := func(conn *pgx.Conn, names ...string) error {
+		tx, err := conn.BeginTx(c, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(c)
+		history, err := s.LoadStreamWithinTx(c, tx, k, 0)
+		if err != nil || len(history) != len(names) {
+			return errors.New("legacy read history")
+		}
+		for i, e := range history {
+			v, err := codec.DecodeEnvelope(e)
+			if err != nil || v.Name != names[i] || e.StreamVersion != int64(i+1) {
+				return errors.New("legacy source content")
+			}
+		}
+		return tx.Commit(c)
+	}
+	if err := read(two, "pre", "one"); err != nil {
+		return err
+	}
+	tx, err := one.Begin(c)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(c)
+	event, err := codec.Encode(label{Name: "legacy"})
+	if err != nil {
+		return err
+	}
+	stored, mapped, err := s.AppendWithIntegrationWithinTx(c, tx, k, 2, es.EventMetadata{CommitID: "legacy-after", CommandID: "legacy-after", ActorID: "actor"}, []es.Event{event}, es.IntegrationMapping{ProducerContext: "legacy-context", Map: func(es.EventEnvelope) ([]es.IntegrationEvent, error) {
+		return []es.IntegrationEvent{{Type: "legacy-message", SchemaVersion: 1, Payload: json.RawMessage(`{"legacy": true}`)}}, nil
+	}})
+	if err != nil || len(stored) != 1 || stored[0].StreamVersion != 3 || len(mapped) != 1 || mapped[0].SourceEventID != stored[0].EventID {
+		return errors.New("legacy append")
+	}
+	if err := s.InsertReceiptWithinTx(c, tx, es.Receipt{Key: k, CommandID: "legacy-after", ActorID: "actor", CanonicalDigest: "legacy-after", OriginalExpectedVersion: 2, Outcome: json.RawMessage(`{"ok":true}`)}); err != nil {
+		return err
+	}
+	if err := tx.Commit(c); err != nil {
+		return err
+	}
+	if err := read(two, "pre", "one", "legacy"); err != nil {
+		return err
+	}
+	var payload []byte
+	if err := two.QueryRow(c, "SELECT payload FROM es_integration_events WHERE source_event_id=$1 AND producer_context='legacy-context' AND integration_ordinal=0", stored[0].EventID).Scan(&payload); err != nil || string(payload) != `{"legacy": true}` {
+		return errors.New("legacy integration bytes")
+	}
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "legacy compatibility probe failed")
+		os.Exit(1)
+	}
+	fmt.Println("PM01A_PINNED_V040_WRITER_READER PASS")
+}
