@@ -20,7 +20,7 @@ func TestContractMatrix(t *testing.T) {
 		"snapshot_restore:snapshot_used snapshot_fallback error",
 		"projection_page:committed error",
 		"projection_sweep:ok error",
-		"projection_catch_up:caught_up budget_exhausted error",
+		"projection_catchup:caught_up budget_exhausted error",
 		"shadow_replay:caught_up budget_exhausted error",
 		"reactor_tick:acknowledged retry_scheduled dead_lettered quarantined no_due lease_lost error",
 		"reactor_redrive:staged not_eligible error",

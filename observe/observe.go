@@ -90,7 +90,7 @@ func (o Operation) String() string {
 	case OpProjectionSweep:
 		return "projection_sweep"
 	case OpProjectionCatchUp:
-		return "projection_catch_up"
+		return "projection_catchup"
 	case OpShadowReplay:
 		return "shadow_replay"
 	case OpReactorTick:
