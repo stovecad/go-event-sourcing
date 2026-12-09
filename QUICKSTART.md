@@ -7,18 +7,18 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-These instructions describe v0.7.0. At preparation the published version is v0.6.0.
-Use the v0.7.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
-are verified. Until then, install v0.6.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.6.0/QUICKSTART.md) (ten migrations).
+These instructions describe v0.8.0. At preparation the published version is v0.7.0.
+Use the v0.8.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified. Until then, install v0.7.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.7.0/QUICKSTART.md) (ten migrations).
 
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.7.0
+go get github.com/stovecad/go-event-sourcing@v0.8.0
 ```
 
-For a fresh v0.7.0 database, the application explicitly applies all ten numbered
-migrations in order. From v0.6.0 verify the ten recorded migrations; no new DDL
+For a fresh v0.8.0 database, the application explicitly applies all ten numbered
+migrations in order. From v0.6.0 or v0.7.0 verify the ten recorded migrations; no new DDL
 or backfill is needed. On rollback fence writers and consumers and retain all
 saga identities, events, receipts, timers and obligations; reconcile external
 effects before resuming. From v0.5.0 verify all nine recorded migrations and apply
@@ -41,10 +41,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the v0.7.0 source separately after verified publication:
+tests below, check out the v0.8.0 source separately after verified publication:
 
 ```sh
-git clone --branch v0.7.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.8.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -255,7 +255,7 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example was introduced in v0.1.1 and is included in v0.7.0. Use the same
+The example was introduced in v0.1.1 and is included in v0.8.0. Use the same
 versioned checkout from step 1. Its own disposable fixture intentionally applies
 0001–0009 only: it demonstrates the original labels transaction, not Inbox.
 Fresh application schemas and the separate pgtest fixture use 0001–0010.
@@ -299,7 +299,7 @@ as the setup/cleanup pattern, replacing the example's Go commands with your
 test command in the owned container block. Use a process-wide test timeout.
 Missing PG_URL skips only outside the required lane; invalid configuration fails.
 
-Each v0.6.0 and v0.7.0 pgtest fixture applies all ten embedded migrations to a unique owned schema.
+Each v0.6.0, v0.7.0 and v0.8.0 pgtest fixture applies all ten embedded migrations to a unique owned schema.
 The v0.5.0 fixture applies nine, v0.4.0 eight and v0.3.0 seven; use documentation matching your module version.
 The fixture-owned pool allows four connections plus one independent setup/cleanup
 connection. Do not close or reconfigure the pool; join workers, end transactions,
@@ -320,3 +320,7 @@ For incoming messages apply [0010](DURABLE_INBOX_UPGRADE.md) and follow [Durable
 For compensation, see [Saga / Compensation](SAGA_COMPENSATION.md) and the [fulfillment example](examples/saga-compensation/README.md). From the version-matched source, `go run ./examples/saga-compensation` runs a pure demonstration. The recipe retains unresolved effects, compensates in reverse dependency order, bounds retries and requires verified intervention evidence. It uses the existing APIs; no new schema or orchestration engine. A receipt-absent timer recovery without its original expected version fails closed.
 
 See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the synthetic example in [examples/labels](examples/labels).
+
+## Optional operational observability (v0.8.0)
+
+After verified v0.8.0 publication, import `github.com/stovecad/go-event-sourcing/observe` if needed. Start at the selected logical invocation, capture the typed existing result, and emit only after the outer physical transaction and lease-sensitive path end. The application owns outcome classification, the bounded sink and authorization. See the [guide](observe/README.md), [compiled example](observe/example_test.go) and [benchmark results](RELEASE_NOTES_v0.8.0.md). No automatic exporter or instrumentation; existing calls work unchanged.

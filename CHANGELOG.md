@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased — v0.7.0 candidate
+## Unreleased — v0.8.0 candidate
+
+- **Operational Observability:** optional stdlib-only [observe recorder](observe/README.md), fixed validated operation/outcome schema and numeric deltas; Capture/Emit separation preserves caller-owned physical transaction truth and lease boundaries. No root runtime change, new dependency, SDK, exporter or migration.
+- All ten migrations unchanged from v0.7.0. Both original [PR](https://github.com/stovecad/go-event-sourcing/actions/runs/48335153371) and [functional master](https://github.com/stovecad/go-event-sourcing/actions/runs/48339465712) CI passed. See [release notes](RELEASE_NOTES_v0.8.0.md) for actual benchmark medians and limits; no causal regression or zero-overhead claim. #47 deferred, nonblocking. Final release qualification/publication separate.
+
+## v0.7.0 — 2026-12-09
+
+Published: [v0.7.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.7.0). Saga / Compensation.
 
 - **Saga / Compensation:** application-owned fulfillment example and [recipe](SAGA_COMPENSATION.md), composing the existing typed aggregate, Store/CAS, receipts, Inbox, Outbox/intents and timers. Reverse dependency compensation, retained possible and confirmed effects, bounded semantic retries and explicit intervention. Receipt-absent timer recovery requires the original expected version; fail closed if unavailable.
 - No new public API, runtime, dependency, DDL or migration. All ten migrations unchanged; no new migration from v0.6.0. Preserve durable obligations and identities on binary rollback; reconcile external effects before resuming. No generic engine, external exactly-once or autonomous liveness.
-- [Implementation PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48266100611) passed V01–V12, exact scoped inventories, rollback, competing transitions, original-version regression, pinned v0.3/v0.4 and locked consumer. Physical COMMIT synthetic lost ACK exercised; actual wire loss and live providers NOT_RUN. [Release notes](RELEASE_NOTES_v0.7.0.md). Final release qualification/publication remain separate.
+- [Implementation PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48266100611) passed V01–V12, exact scoped inventories, rollback, competing transitions, original-version regression, pinned v0.3/v0.4 and locked consumer. Physical COMMIT synthetic lost ACK exercised; actual wire loss and live providers NOT_RUN. [Release notes](RELEASE_NOTES_v0.7.0.md). Final release [PR CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48271509930) and [master CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48307028161) passed; public Go acquisition verified.
 
 ## v0.6.0 — 2026-12-09
 
