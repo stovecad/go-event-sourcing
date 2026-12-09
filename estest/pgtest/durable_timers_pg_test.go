@@ -168,6 +168,10 @@ func TestPM01AAtomicScheduleRollbackReplay(t *testing.T) {
 		t.Fatal("physical schedule commit", err)
 	}
 	pmAssertWrites(t, c, reader, 1)
+	var beforeReplay, afterReplay string
+	if err := reader.QueryRow(c, "SELECT row_to_json(t)::text FROM es_timers t WHERE timer_id='atomic'").Scan(&beforeReplay); err != nil {
+		t.Fatal(err)
+	}
 	bc01History(t, c, s, p, "scheduled")
 	replayTx := bc01Begin(t, c, p)
 	defer replayTx.Rollback(c)
@@ -208,7 +212,10 @@ func TestPM01AAtomicScheduleRollbackReplay(t *testing.T) {
 	if report, err := reactor.TickOnce(c, p); err != nil || !report.Delivered {
 		t.Fatal("legacy reactor", err)
 	}
-	if count(t, c, reader, "SELECT count(*) FROM es_timers WHERE status='pending' AND generation=1 AND max_attempts=5 AND due_at=next_attempt_at") != 1 {
+	if err := reader.QueryRow(c, "SELECT row_to_json(t)::text FROM es_timers t WHERE timer_id='atomic'").Scan(&afterReplay); err != nil || beforeReplay != afterReplay {
+		t.Fatal("replay mutated original timer", err)
+	}
+	if count(t, c, reader, "SELECT count(*) FROM es_timers") != 1 || count(t, c, reader, "SELECT count(*) FROM es_timers WHERE status='pending' AND generation=1 AND max_attempts=5 AND due_at=next_attempt_at") != 1 {
 		t.Fatal("durable timer or replay side effect")
 	}
 	tx = bc01Begin(t, c, p)
@@ -547,8 +554,11 @@ func TestPM01AFenceRaces(t *testing.T) {
 			if err := <-result; !errors.Is(err, es.ErrTimerLeaseLost) {
 				t.Fatal("post-lock expiry not rejected", err)
 			}
-			if execution != nil && execution.Rollback(c) != nil {
-				t.Fatal("execution rollback")
+			if execution != nil {
+				var healthy int
+				if err := execution.QueryRow(c, "SELECT 1").Scan(&healthy); err != nil || healthy != 1 || execution.Rollback(c) != nil {
+					t.Fatal("expired fence SQL-healthy full rollback", err)
+				}
 			}
 			pmAssertWrites(t, c, reader, 0)
 		})
@@ -558,15 +568,15 @@ func TestPM01AFenceRaces(t *testing.T) {
 
 // Application-owned fixture recovery: caller already has fresh authority
 // and the original command serialization fence before locking the timer.
-func pmRecover(c context.Context, tx pgx.Tx, cl *es.TimerClaim, want es.Receipt) (bool, error) {
+func pmRecover(c context.Context, tx pgx.Tx, cl *es.TimerClaim, want es.Receipt) (*pmOutcome, error) {
 	ref := cl.Ref()
 	cmd := cl.Command()
 	if want.Key != cmd.Target || want.CommandID != cl.CommandID() || want.CanonicalDigest != pmDigest(ref, cmd) {
-		return false, es.ErrTimerConflict
+		return nil, es.ErrTimerConflict
 	}
 	// Fixture's existing application serialization fence, not a library API.
 	if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
-		return false, err
+		return nil, err
 	}
 	var status, typ, id, commandType string
 	var version, maxAttempts int
@@ -575,20 +585,20 @@ func pmRecover(c context.Context, tx pgx.Tx, cl *es.TimerClaim, want es.Receipt)
 	err := tx.QueryRow(c, `SELECT status,aggregate_type,aggregate_id,command_type,command_schema_version,payload,due_at,max_attempts FROM es_timers
  WHERE producer_context=$1 AND org_id=$2 AND timer_id=$3 AND generation=$4 FOR UPDATE`, ref.Key.ProducerContext, ref.Key.OrganizationID, ref.Key.TimerID, ref.Generation).Scan(&status, &typ, &id, &commandType, &version, &payload, &due, &maxAttempts)
 	if err != nil || typ != cmd.Target.AggregateType || id != cmd.Target.AggregateID || commandType != cmd.Type || version != cmd.SchemaVersion || string(payload) != string(cmd.Payload) || !due.Equal(cmd.DueAt) || maxAttempts != cmd.MaxAttempts {
-		return false, es.ErrTimerConflict
+		return nil, es.ErrTimerConflict
 	}
 	var actor, digest string
 	var expected int64
 	var outcome []byte
 	err = tx.QueryRow(c, "SELECT actor_id,digest,original_expected_version,outcome FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id=$4", want.Key.OrganizationID, want.Key.AggregateType, want.Key.AggregateID, want.CommandID).Scan(&actor, &digest, &expected, &outcome)
 	if errors.Is(err, pgx.ErrNoRows) && (status == "pending" || status == "inflight") {
-		return false, nil
+		return nil, nil
 	}
-	var actual, original pmOutcome
-	if err != nil || status != "completed" || actor != want.ActorID || digest != want.CanonicalDigest || expected != int64(want.OriginalExpectedVersion) || json.Unmarshal(outcome, &actual) != nil || json.Unmarshal(want.Outcome, &original) != nil || actual != original {
-		return false, es.ErrTimerConflict
+	var actual pmOutcome
+	if err != nil || status != "completed" || actor != want.ActorID || digest != want.CanonicalDigest || expected != int64(want.OriginalExpectedVersion) || json.Unmarshal(outcome, &actual) != nil || actual.Ref != ref || actual.Target != cmd.Target || actual.CommandID != cl.CommandID() || actual.Digest != want.CanonicalDigest || actual.Result == "" {
+		return nil, es.ErrTimerConflict
 	}
-	return true, nil
+	return &actual, nil
 }
 
 func TestPM01AReceiptRecovery(t *testing.T) {
@@ -617,8 +627,10 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 			result <- err
 			return
 		}
-		ok, err := pmRecover(c, recovery, cl, want)
-		if err == nil && !ok {
+		request := want
+		request.Outcome = nil // recovery must return stored data, not reconstruct it
+		outcome, err := pmRecover(c, recovery, cl, request)
+		if err == nil && (outcome == nil || outcome.Result != "ok" || outcome.Ref != cl.Ref() || outcome.Target != cl.Command().Target || outcome.CommandID != cl.CommandID()) {
 			err = errors.New("missing original outcome")
 		}
 		result <- err
@@ -649,7 +661,7 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 		modify(&bad)
 		tx = bc01Begin(t, c, p)
 		defer tx.Rollback(c)
-		if ok, err := pmRecover(c, tx, cl, bad); ok || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+		if outcome, err := pmRecover(c, tx, cl, bad); outcome != nil || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
 			t.Fatal("receipt mismatch", err)
 		}
 	}
@@ -669,7 +681,7 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 		if tag, err := tx.Exec(c, sql, want.CommandID); err != nil || tag.RowsAffected() != 1 {
 			t.Fatal("fixture inconsistent completed receipt", err)
 		}
-		if ok, err := pmRecover(c, tx, cl, want); ok || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+		if outcome, err := pmRecover(c, tx, cl, want); outcome != nil || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
 			t.Fatal("inconsistent completed receipt accepted", err)
 		}
 	}
@@ -685,6 +697,13 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 	if count(t, c, reader, "SELECT count(*) FROM es_timers WHERE status='completed'") != 2 || count(t, c, reader, "SELECT count(*) FROM es_stored_events") != 1 {
 		t.Fatal("no-op completion")
 	}
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	noopWant := pmReceipt(noop, 1)
+	noopWant.Outcome = nil
+	if outcome, err := pmRecover(c, tx, noop, noopWant); err != nil || outcome == nil || outcome.Result != "ok" || tx.Commit(c) != nil {
+		t.Fatal("fenced no-op receipt recovery", err)
+	}
 	pmSchedule(t, c, p, pmKey("inconsistent"), pmCommand(pmPast, 5))
 	badClaim := pmClaim(t, c, p, pmWorker())
 	tx = bc01Begin(t, c, p)
@@ -694,7 +713,7 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 	}
 	tx = bc01Begin(t, c, p)
 	defer tx.Rollback(c)
-	if ok, err := pmRecover(c, tx, badClaim, pmReceipt(badClaim, 1)); ok || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+	if outcome, err := pmRecover(c, tx, badClaim, pmReceipt(badClaim, 1)); outcome != nil || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
 		t.Fatal("active receipt accepted", err)
 	}
 	t.Log("PM01A_PHYSICAL_COMMAND_COMMIT_SYNTHETIC_LOST_ACK PASS")
@@ -946,8 +965,8 @@ func TestPM01AGenerationCASAndCommitAfterExpiry(t *testing.T) {
 				defer recovery.Rollback(c)
 				result := make(chan error, 1)
 				go func() {
-					ok, err := pmRecover(c, recovery, cl, pmReceipt(cl, 0))
-					if ok && err == nil {
+					outcome, err := pmRecover(c, recovery, cl, pmReceipt(cl, 0))
+					if outcome != nil && err == nil {
 						err = errors.New("unexpected committed receipt")
 					}
 					result <- err
@@ -1019,7 +1038,9 @@ func TestPM01ATypedCommandAcknowledgment(t *testing.T) {
 	if err := cl.CompleteWithinTx(c, tx); !errors.Is(err, es.ErrTimerLeaseLost) || tx.Rollback(c) != nil {
 		t.Fatal("typed rollback", err)
 	}
-	root.DiscardPending()
+	if err := root.DiscardPending(); err != nil {
+		t.Fatal(err)
+	}
 	if root.Version() != 0 || len(root.PendingEvents()) != 0 {
 		t.Fatal("discard after lost lease")
 	}
@@ -1060,4 +1081,149 @@ func TestPM01ATypedCommandAcknowledgment(t *testing.T) {
 	}
 	pmAssertWrites(t, c, reader, 1)
 	t.Log("PM01A_TYPED_COMMIT_ACK_AND_LOST_LEASE_DISCARD PASS")
+}
+
+func TestPM01AOperationReceiptAtomicity(t *testing.T) {
+	for _, op := range []string{"cancel", "reschedule", "redrive"} {
+		t.Run(op, func(t *testing.T) {
+			p := pgtest.Open(t)
+			c := contextFor(t)
+			pmAuthority(t, c, p)
+			reader := readConn(t, c, p)
+			s := storeFor(t)
+			ref := pmSchedule(t, c, p, pmKey("operation"), pmCommand(pmPast, 1))
+			initial := "pending"
+			if op == "redrive" {
+				cl := pmClaim(t, c, p, pmWorker())
+				if dead, err := cl.Fail(c); err != nil || !dead {
+					t.Fatal("initial dead", err)
+				}
+				initial = "dead"
+			}
+			original := ref
+			if op == "reschedule" {
+				original.Generation++
+			}
+			payload, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := func(id string) es.Receipt {
+				return es.Receipt{Key: key, CommandID: id, ActorID: "operator", CanonicalDigest: "authorized-" + op, OriginalExpectedVersion: 0, Outcome: payload}
+			}
+			mutate := func(tx pgx.Tx) error {
+				switch op {
+				case "cancel":
+					return es.CancelTimerWithinTx(c, tx, ref)
+				case "redrive":
+					return es.RequeueDeadTimerWithinTx(c, tx, ref)
+				default:
+					got, err := es.RescheduleTimerWithinTx(c, tx, ref, pmCommand(pmFuture, 2))
+					if err == nil && got != original {
+						return es.ErrTimerConflict
+					}
+					return err
+				}
+			}
+			audit := func(tx pgx.Tx, id string) error {
+				_, err := tx.Exec(c, "INSERT INTO pm_authority VALUES($1)", id)
+				return err
+			}
+			checkInitial := func() {
+				t.Helper()
+				if count(t, c, reader, "SELECT count(*) FROM es_timers WHERE timer_id='operation' AND generation=1 AND status=$1", initial) != 1 || count(t, c, reader, "SELECT count(*) FROM es_timers") != 1 || count(t, c, reader, "SELECT count(*) FROM pm_authority") != 0 {
+					t.Fatal("operation rollback/visibility")
+				}
+			}
+			tx := bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if err := audit(tx, "rollback"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.InsertReceiptWithinTx(c, tx, receipt("rollback")); err != nil || mutate(tx) != nil {
+				t.Fatal("tentative operation", err)
+			}
+			checkInitial()
+			if count(t, c, reader, "SELECT count(*) FROM es_receipts") != 0 || tx.Rollback(c) != nil {
+				t.Fatal("uncommitted receipt visible")
+			}
+			checkInitial()
+			if count(t, c, reader, "SELECT count(*) FROM es_receipts") != 0 {
+				t.Fatal("rollback receipt leaked")
+			}
+			// Fault injection only: a strict receipt conflict after the
+			// tentative mutation. Production callers resolve receipts first.
+			tx = bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if err := s.InsertReceiptWithinTx(c, tx, receipt("collision")); err != nil || tx.Commit(c) != nil {
+				t.Fatal("fixture receipt", err)
+			}
+			tx = bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if err := audit(tx, "collision"); err != nil || mutate(tx) != nil {
+				t.Fatal("tentative mutation before injected conflict", err)
+			}
+			if err := s.InsertReceiptWithinTx(c, tx, receipt("collision")); !bc01SQLState(err, "23505") || tx.Rollback(c) != nil {
+				t.Fatal("receipt conflict rollback", err)
+			}
+			checkInitial()
+			if count(t, c, reader, "SELECT count(*) FROM es_receipts") != 1 {
+				t.Fatal("original receipt changed")
+			}
+			tx = bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+				t.Fatal(err)
+			}
+			if err := audit(tx, "operation"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.InsertReceiptWithinTx(c, tx, receipt("operation")); err != nil || mutate(tx) != nil || tx.Commit(c) != nil {
+				t.Fatal("atomic operation commit", err)
+			}
+			if count(t, c, reader, "SELECT count(*) FROM pm_authority WHERE id='operation'") != 1 || count(t, c, reader, "SELECT count(*) FROM es_receipts WHERE command_id='operation' AND actor_id='operator' AND digest=$1 AND outcome=$2::jsonb", "authorized-"+op, string(payload)) != 1 {
+				t.Fatal("committed operation audit/receipt")
+			}
+			if op != "cancel" {
+				tx = bc01Begin(t, c, p)
+				defer tx.Rollback(c)
+				next, err := es.RescheduleTimerWithinTx(c, tx, original, pmCommand(pmFuture, 2))
+				if err != nil || next.Generation != original.Generation+1 || tx.Commit(c) != nil {
+					t.Fatal("later generation", err)
+				}
+				tx = bc01Begin(t, c, p)
+				defer tx.Rollback(c)
+				if err := es.RequeueDeadTimerWithinTx(c, tx, next); !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+					t.Fatal("non-dead redrive", err)
+				}
+			}
+			tx = bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+				t.Fatal(err)
+			}
+			var actor, digest string
+			var expected int64
+			var saved []byte
+			var got es.TimerRef
+			if err := tx.QueryRow(c, "SELECT actor_id,digest,original_expected_version,outcome FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id='operation'", key.OrganizationID, key.AggregateType, key.AggregateID).Scan(&actor, &digest, &expected, &saved); err != nil || actor != "operator" || digest != "authorized-"+op || expected != 0 || json.Unmarshal(saved, &got) != nil || got != original || tx.Commit(c) != nil {
+				t.Fatal("duplicate original operation result", err)
+			}
+			foreign := original
+			foreign.Key.OrganizationID = "foreign"
+			for _, target := range []es.TimerRef{original, foreign} {
+				tx = bc01Begin(t, c, p)
+				defer tx.Rollback(c)
+				if err := es.RequeueDeadTimerWithinTx(c, tx, target); !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+					t.Fatal("stale/foreign/terminal redrive", err)
+				}
+			}
+			tx = bc01Begin(t, c, p)
+			defer tx.Rollback(c)
+			if _, err := es.RescheduleTimerWithinTx(c, tx, ref, pmCommand(pmPast, 1)); !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+				t.Fatal("terminal resurrection", err)
+			}
+		})
+	}
+	t.Log("PM01A_OPERATION_RECEIPT_AUDIT_ATOMICITY PASS")
 }
