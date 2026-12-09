@@ -7,18 +7,21 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-These instructions describe v0.6.0. At preparation the published version is v0.5.0.
-Use the v0.6.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
-are verified. Until then, install v0.5.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.5.0/QUICKSTART.md) (nine migrations), not these candidate steps.
+These instructions describe v0.7.0. At preparation the published version is v0.6.0.
+Use the v0.7.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified. Until then, install v0.6.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.6.0/QUICKSTART.md) (ten migrations).
 
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.6.0
+go get github.com/stovecad/go-event-sourcing@v0.7.0
 ```
 
-For a fresh v0.6.0 database, the application explicitly applies all ten numbered
-migrations in order. From v0.5.0 verify all nine recorded migrations and apply
+For a fresh v0.7.0 database, the application explicitly applies all ten numbered
+migrations in order. From v0.6.0 verify the ten recorded migrations; no new DDL
+or backfill is needed. On rollback fence writers and consumers and retain all
+saga identities, events, receipts, timers and obligations; reconcile external
+effects before resuming. From v0.5.0 verify all nine recorded migrations and apply
 additive 0010 once before any Inbox operation. Follow the [0010 upgrade and rollback guide](DURABLE_INBOX_UPGRADE.md). No backfill; fence old consumers and retain identities on binary rollback.
 From v0.4.0 verify all eight recorded migrations and apply additive
 0009 exactly once before any valid timer API (even an empty claim). Follow the
@@ -38,10 +41,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the v0.6.0 source separately after verified publication:
+tests below, check out the v0.7.0 source separately after verified publication:
 
 ```sh
-git clone --branch v0.6.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.7.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -252,7 +255,7 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example was introduced in v0.1.1 and is included in v0.6.0. Use the same
+The example was introduced in v0.1.1 and is included in v0.7.0. Use the same
 versioned checkout from step 1. Its own disposable fixture intentionally applies
 0001–0009 only: it demonstrates the original labels transaction, not Inbox.
 Fresh application schemas and the separate pgtest fixture use 0001–0010.
@@ -296,7 +299,7 @@ as the setup/cleanup pattern, replacing the example's Go commands with your
 test command in the owned container block. Use a process-wide test timeout.
 Missing PG_URL skips only outside the required lane; invalid configuration fails.
 
-Each v0.6.0 pgtest fixture applies all ten embedded migrations to a unique owned schema.
+Each v0.6.0 and v0.7.0 pgtest fixture applies all ten embedded migrations to a unique owned schema.
 The v0.5.0 fixture applies nine, v0.4.0 eight and v0.3.0 seven; use documentation matching your module version.
 The fixture-owned pool allows four connections plus one independent setup/cleanup
 connection. Do not close or reconfigure the pool; join workers, end transactions,
@@ -313,5 +316,7 @@ To opt into integration events, see the [API contract](API.md#integration-events
 For long-running processes see [Process Manager State](PROCESS_MANAGER_STATE.md) and the [reservation example](examples/process-manager/README.md). The process is an ordinary typed aggregate, not a new process engine. The executable demo stages events; its actual transaction recipe is exercised by real PG tests.
 
 For incoming messages apply [0010](DURABLE_INBOX_UPGRADE.md) and follow [Durable Inbox](DURABLE_INBOX.md). Authorize in a bounded caller-owned READ COMMITTED transaction; claim the exact key/fingerprint before effects; on a match skip the handler and return the original receipt. On a new claim stage existing Store/CAS/receipt/outbox/timer and caller SQL, then complete the Inbox outcome; preserve any final timer/reactor completion fence immediately before physical COMMIT. Roll back on every error even if SQL remains healthy. Acknowledge only after confirmed durability. For unknown COMMIT discard provisional state and reconcile with fresh authorization on the authoritative primary; an absent receipt while in flight is not rollback proof. Retry the same claim before effects. No automatic purge or external exactly-once.
+
+For compensation, see [Saga / Compensation](SAGA_COMPENSATION.md) and the [fulfillment example](examples/saga-compensation/README.md). From the version-matched source, `go run ./examples/saga-compensation` runs a pure demonstration. The recipe retains unresolved effects, compensates in reverse dependency order, bounds retries and requires verified intervention evidence. It uses the existing APIs; no new schema or orchestration engine. A receipt-absent timer recovery without its original expected version fails closed.
 
 See [API and integration contract](API.md), [limitations](LIMITATIONS.md), and the synthetic example in [examples/labels](examples/labels).

@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased — v0.6.0 candidate
+## Unreleased — v0.7.0 candidate
+
+- **Saga / Compensation:** application-owned fulfillment example and [recipe](SAGA_COMPENSATION.md), composing the existing typed aggregate, Store/CAS, receipts, Inbox, Outbox/intents and timers. Reverse dependency compensation, retained possible and confirmed effects, bounded semantic retries and explicit intervention. Receipt-absent timer recovery requires the original expected version; fail closed if unavailable.
+- No new public API, runtime, dependency, DDL or migration. All ten migrations unchanged; no new migration from v0.6.0. Preserve durable obligations and identities on binary rollback; reconcile external effects before resuming. No generic engine, external exactly-once or autonomous liveness.
+- [Implementation PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48266100611) passed V01–V12, exact scoped inventories, rollback, competing transitions, original-version regression, pinned v0.3/v0.4 and locked consumer. Physical COMMIT synthetic lost ACK exercised; actual wire loss and live providers NOT_RUN. [Release notes](RELEASE_NOTES_v0.7.0.md). Final release qualification/publication remain separate.
+
+## v0.6.0 — 2026-12-09
+
+Published: [v0.6.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.6.0). Durable Process Management.
 
 - **Process Manager State:** application-owned process-as-aggregate recipe and reservation example; no new process store, migration or runtime for this recipe. Compose typed transitions, bounded replay, existing CAS, command receipt, mapped intents and exact timer generations with original-command recovery.
 - **Durable Inbox:** add InboxKey, InboxFingerprint, InboxReceipt, transaction-bound InboxClaim and Store.ClaimInboxWithinTx / ReadInboxWithinTx / InboxClaim.CompleteWithinTx; unique claim before effects, exact original outcome, mismatch/inconsistency errors, caller-owned bounded READ COMMITTED transaction and rollback on every error. Deferred completion guard rejects incomplete claim COMMIT. No worker, lease, purge, transport or external exactly-once.
 - Additive `0010_inbox_receipts.sql`: one scoped identity table with PK and deferred trigger/function, no backfill. Prior nine migration bytes, legacy runtime APIs, Receipt semantics and dependencies unchanged. Fresh schema/pgtest apply ten; legacy labels example retains its nine-migration subset. See [upgrade and safe rollback](DURABLE_INBOX_UPGRADE.md).
-- Real PG16.16/race qualification of process recipe and Inbox passed, including observed unique-key competition, exact stored 65,537-byte corruption rejection, full rollback, original outcome and synthetic lost ACK after physical COMMIT. Actual wire-protocol loss NOT_RUN. Pinned v0.3/v0.4 compatibility, ten migrations and locked consumer passed. [Release notes](RELEASE_NOTES_v0.6.0.md); [Process Manager State master](https://github.com/stovecad/go-event-sourcing/actions/runs/48232323373); [Inbox master](https://github.com/stovecad/go-event-sourcing/actions/runs/48237506529). Final release qualification/publication remain separate.
+- Real PG16.16/race qualification of process recipe and Inbox passed, including observed unique-key competition, exact stored 65,537-byte corruption rejection, full rollback, original outcome and synthetic lost ACK after physical COMMIT. Actual wire-protocol loss NOT_RUN. Pinned v0.3/v0.4 compatibility, ten migrations and locked consumer passed. [Release notes](RELEASE_NOTES_v0.6.0.md); [Process Manager State master](https://github.com/stovecad/go-event-sourcing/actions/runs/48232323373); [Inbox master](https://github.com/stovecad/go-event-sourcing/actions/runs/48237506529). [Final release CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48242315210) passed; v0.6.0 public Go acquisition verified.
 
 ## v0.5.0 — 2026-12-09
 

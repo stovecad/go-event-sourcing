@@ -106,7 +106,7 @@ Follow the [migration 0008 upgrade and rollback checklist](INTEGRATION_EVENTS_UP
 
 ## Durable timers (opt-in v0.5.0 API)
 
-See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; published v0.5.0 adds 0009; v0.6.0 preserves its bytes. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
+See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; published v0.5.0 adds 0009; v0.6.0 and v0.7.0 preserve its bytes. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
 
 ## Process Manager State (application recipe)
 
@@ -168,3 +168,17 @@ receipt; absence in flight is not proof of rollback. Retry same key and
 fingerprint through Claim before effects. Retain all identities/outcomes;
 no automatic purge, lease, worker or external exactly-once. See
 [Durable Inbox](DURABLE_INBOX.md) for the full contract.
+
+## Saga / Compensation (application recipe, v0.7.0)
+
+See [Saga / Compensation](SAGA_COMPENSATION.md) for a finite fulfillment
+process built on the existing APIs. Persist possible-effect and confirmed
+obligations, compensate in reverse dependency order and retain unresolved
+work for explicit intervention. Inbox claim precedes the canonical saga
+fence; append, mapped intents, timers and original receipts share the
+caller-owned transaction. Complete a firing last, then physically COMMIT.
+Receipt-present recovery uses the original historical version; receipt-absent
+recovery without the original expected version fails closed. No new public
+API, scheduler, DDL or dependency; all ten migrations remain unchanged.
+Provider durable idempotency and irrevocable no-effect evidence are application
+requirements, not external exactly-once or autonomous liveness guarantees.
