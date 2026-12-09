@@ -78,7 +78,7 @@ committed version: 1; replayed labels: [example]; receipt: 1; outbox: 1
 Never use a shared or production database. The example refuses non-loopback
 configuration, the wrong database/role, missing disposable consent or a server
 other than PostgreSQL 16. It creates a randomly named schema and explicitly
-applies the first nine numbered migrations via `MigrationSQL` in order in v0.6.0 (the v0.5.0 tagged example also applies nine, v0.4.0 eight and v0.3.0 seven). Its independent fixture does not install 0010 or exercise Inbox; fresh application schemas and pgtest apply ten. Use the checkout matching the installed module. Each
+applies the first nine numbered migrations via `MigrationSQL` in order in v0.6.0 and v0.7.0 (the v0.5.0 tagged example also applies nine, v0.4.0 eight and v0.3.0 seven). Its independent fixture does not install 0010 or exercise Inbox; fresh application schemas and pgtest apply ten. Use the checkout matching the installed module. Each
 transaction sets its own search path with no public-schema fallback. Cleanup
 drops only the schema's known tables using RESTRICT, not CASCADE. If setup or
 cleanup has an uncertain outcome, discard the disposable database; never

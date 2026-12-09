@@ -8,7 +8,8 @@ writer fencing, ledger and tested backup/restore process.
 
 ## 1. Before upgrading
 
-- Fresh v0.6.0 schema: apply 0001–0010 in order.
+- Fresh v0.6.0 or v0.7.0 schema: apply 0001–0010 in order.
+- From v0.6.0 to v0.7.0: verify all ten recorded migrations; no new migration, DDL or backfill. Retain Inbox identities and all saga obligations; fence writers and consumers and reconcile external effects before resuming after rollback.
 - From v0.5.0: verify all nine applied migrations, then apply additive
   0010 exactly once before the Inbox API (including a read of an absent key).
 - From v0.4.0: verify eight and follow [0009](DURABLE_TIMERS_UPGRADE.md),
