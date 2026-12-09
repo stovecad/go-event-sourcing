@@ -14,7 +14,7 @@ locks() {
   cmp go.sum "$scratch/go.sum"
 }
 migrations() {
-  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 9
+  test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 10
   while read -r expected file; do
     test "$(git hash-object -- "$file")" = "$expected"
   done <<'MIGRATIONS'
@@ -27,10 +27,12 @@ e8146e112af5ca75a87c8009ab61b9252ed5156a  migrations/0003_projection_generations
 a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72  migrations/0007_reactor_seed_pass_ceiling.sql
 05cca4736dae686ae78825370e81b3c19fcd22b8  migrations/0008_integration_events.sql
 abd41887b6131368490da58eaa5ccd0584dc6392  migrations/0009_durable_timers.sql
+a39b64884955cc0e307efe9558ba3a6b2c9c3e23  migrations/0010_inbox_receipts.sql
 MIGRATIONS
   echo "ES_OSS_MIGRATIONS_7_OF_7 PASS"
   echo "ES_OSS_MIGRATION_0008 PASS"
   echo "ES_OSS_MIGRATION_0009 PASS"
+  echo "ES_OSS_MIGRATION_0010 PASS"
 }
 migrations
 format="$(gofmt -l .)"
@@ -126,6 +128,9 @@ func TestPublicImport(t *testing.T) {
   _ = es.TimerWorker{ProducerContext: "consumer", OrganizationID: "tenant"}
   _ = es.ScheduleTimerWithinTx
   _ = (*es.TimerClaim).CompleteWithinTx
+  _ = es.Store.ClaimInboxWithinTx
+  _ = es.Store.ReadInboxWithinTx
+  _ = (*es.InboxClaim).CompleteWithinTx
 }
 func TestEmbeddedMigrations(t *testing.T) {
   want := map[string]string{
@@ -138,6 +143,7 @@ func TestEmbeddedMigrations(t *testing.T) {
     "0007_reactor_seed_pass_ceiling.sql": "a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72",
     "0008_integration_events.sql": "05cca4736dae686ae78825370e81b3c19fcd22b8",
     "0009_durable_timers.sql": "abd41887b6131368490da58eaa5ccd0584dc6392",
+    "0010_inbox_receipts.sql": "a39b64884955cc0e307efe9558ba3a6b2c9c3e23",
   }
   for name, expected := range want {
     b, err := es.MigrationSQL(name)
