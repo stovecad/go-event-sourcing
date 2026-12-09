@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased — v0.5.0 candidate
+## Unreleased — v0.6.0 candidate
 
-Durable Timers & Scheduled Commands; not published yet.
+- **Process Manager State:** application-owned process-as-aggregate recipe and reservation example; no new process store, migration or runtime for this recipe. Compose typed transitions, bounded replay, existing CAS, command receipt, mapped intents and exact timer generations with original-command recovery.
+- **Durable Inbox:** add InboxKey, InboxFingerprint, InboxReceipt, transaction-bound InboxClaim and Store.ClaimInboxWithinTx / ReadInboxWithinTx / InboxClaim.CompleteWithinTx; unique claim before effects, exact original outcome, mismatch/inconsistency errors, caller-owned bounded READ COMMITTED transaction and rollback on every error. Deferred completion guard rejects incomplete claim COMMIT. No worker, lease, purge, transport or external exactly-once.
+- Additive `0010_inbox_receipts.sql`: one scoped identity table with PK and deferred trigger/function, no backfill. Prior nine migration bytes, legacy runtime APIs, Receipt semantics and dependencies unchanged. Fresh schema/pgtest apply ten; legacy labels example retains its nine-migration subset. See [upgrade and safe rollback](DURABLE_INBOX_UPGRADE.md).
+- Real PG16.16/race qualification of process recipe and Inbox passed, including observed unique-key competition, exact stored 65,537-byte corruption rejection, full rollback, original outcome and synthetic lost ACK after physical COMMIT. Actual wire-protocol loss NOT_RUN. Pinned v0.3/v0.4 compatibility, ten migrations and locked consumer passed. [Release notes](RELEASE_NOTES_v0.6.0.md); [Process Manager State master](https://github.com/stovecad/go-event-sourcing/actions/runs/48232323373); [Inbox master](https://github.com/stovecad/go-event-sourcing/actions/runs/48237506529). Final release qualification/publication remain separate.
+
+## v0.5.0 — 2026-12-09
+
+Published: [v0.5.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.5.0). Durable Timers & Scheduled Commands.
 
 ### Added
 
@@ -12,7 +19,7 @@ Durable Timers & Scheduled Commands; not published yet.
 ### Compatibility and safety
 
 - Legacy APIs and dependencies unchanged; actual pinned v0.3.0 integration-event compatibility probe and v0.4.0 expanded-0009 upgrade probe passed. Old writers omit timers. Last-mutation completion fence, full rollback on any error, original authorized receipt recovery, no repair or substituted acknowledgment. Preserve all identities/history/obligations on binary rollback; reverse DDL only empty, never activated under migration and exclusive locks.
-- Actual [functional master PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48219224190) passed. Synthetic lost ACK and controlled SQL clock sample do not establish real network-fault or host-clock-reversal behavior. No scheduler service, Process Manager State, Inbox, Saga, transport, external exactly-once or production claim. See [release notes](RELEASE_NOTES_v0.5.0.md) and [0009 upgrade/rollback](DURABLE_TIMERS_UPGRADE.md). Final release qualification and publication remain separate.
+- Actual [functional master PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48219224190) passed. Synthetic lost ACK and controlled SQL clock sample do not establish real network-fault or host-clock-reversal behavior. No scheduler service, Process Manager State, Inbox, Saga, transport, external exactly-once or production claim. See [release notes](RELEASE_NOTES_v0.5.0.md) and [0009 upgrade/rollback](DURABLE_TIMERS_UPGRADE.md). Final [release CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48222456556) passed; [v0.5.0 was published](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.5.0) on 2026-12-09.
 
 ## v0.4.0 — 2026-12-09
 
