@@ -531,3 +531,93 @@ func TestPM01CUpgradeAndSafeReverse(t *testing.T) {
 	bc01History(t, c, s, p, "legacy", "new")
 	t.Log("PM01C_UPGRADE_SAFE_REVERSE PASS")
 }
+
+func TestPM01COversizedStoredReceipt(t *testing.T) {
+	p := pgtest.Open(t)
+	c := contextFor(t)
+	pmAuthority(t, c, p)
+	s := storeFor(t)
+	// Both outcomes are valid JSON: the only invalid property of the
+	// corrupted one is that it exceeds the byte limit by exactly one.
+	atLimit := json.RawMessage(`"` + strings.Repeat("x", 65534) + `"`)
+	oversized := json.RawMessage(`"` + strings.Repeat("x", 65535) + `"`)
+	if len(atLimit) != 65536 || len(oversized) != 65537 || !json.Valid(oversized) {
+		t.Fatal("oversized fixture length/JSON")
+	}
+	tx := bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	cl := inboxClaim(t, c, tx, inboxKey)
+	inboxEffects(t, c, tx, s, "oversized-fixture", 0)
+	inboxComplete(t, c, cl, string(atLimit))
+	inboxCommit(t, c, tx)
+	if r := inboxRead(t, c, p, inboxKey); r == nil || !bytes.Equal(r.Outcome, atLimit) {
+		t.Fatal("valid limit receipt")
+	}
+	original := inboxInventory(t, c, p)
+	const update = `UPDATE es_inbox_receipts SET outcome=$1
+WHERE org_id=$2 AND consumer=$3 AND source=$4 AND message_id=$5`
+	args := []any{[]byte(oversized), inboxKey.OrganizationID, inboxKey.Consumer, inboxKey.Source, inboxKey.MessageID}
+
+	// Prove the actual unmodified 0010 CHECK rejects the oversized row.
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	_, err := tx.Exec(c, update, args...)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "es_inbox_receipts_outcome_check" {
+		t.Fatal("normal outcome length CHECK", err)
+	}
+	if err := tx.Rollback(c); err != nil {
+		t.Fatal(err)
+	}
+	inboxUnchanged(t, c, p, original)
+
+	// Corrupt only this disposable fixture. Keep the unique key, matching
+	// fingerprint and deferred completion trigger intact. Commit the
+	// corrupt row so independent API transactions observe stored data.
+	// Guarded pgtest cleanup discards the entire isolated schema.
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	if _, err := tx.Exec(c, "ALTER TABLE es_inbox_receipts DROP CONSTRAINT es_inbox_receipts_outcome_check"); err != nil {
+		t.Fatal("fixture-only length CHECK removal", err)
+	}
+	tag, err := tx.Exec(c, update, args...)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("inject oversized stored outcome", err)
+	}
+	inboxCommit(t, c, tx)
+	var size int
+	var raw, digest []byte
+	var version int
+	err = p.QueryRow(c, `SELECT octet_length(outcome),outcome,fingerprint_version,fingerprint
+FROM es_inbox_receipts WHERE org_id=$1 AND consumer=$2 AND source=$3 AND message_id=$4`,
+		inboxKey.OrganizationID, inboxKey.Consumer, inboxKey.Source, inboxKey.MessageID).Scan(&size, &raw, &version, &digest)
+	if err != nil || size != 65537 || !bytes.Equal(raw, oversized) || version != inboxFP.Version || !bytes.Equal(digest, inboxFP.Digest[:]) {
+		t.Fatal("persisted oversized fixture precondition", err)
+	}
+	before := inboxInventory(t, c, p)
+
+	// Separate authorized fixture transactions; each rejection is healthy
+	// SQL and leaves all full rows unchanged even before caller rollback.
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	if r, err := s.ReadInboxWithinTx(c, tx, inboxKey, inboxFP); !errors.Is(err, es.ErrInboxInconsistent) || r != nil {
+		t.Fatal("oversized stored read", err)
+	}
+	inboxUnchanged(t, c, tx, before)
+	if err := tx.Rollback(c); err != nil {
+		t.Fatal(err)
+	}
+	inboxUnchanged(t, c, p, before)
+
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	if claim, r, err := s.ClaimInboxWithinTx(c, tx, inboxKey, inboxFP); !errors.Is(err, es.ErrInboxInconsistent) || claim != nil || r != nil {
+		t.Fatal("oversized stored duplicate", err)
+	}
+	inboxUnchanged(t, c, tx, before)
+	if err := tx.Rollback(c); err != nil {
+		t.Fatal(err)
+	}
+	inboxUnchanged(t, c, p, before)
+	t.Log("PM01C_OVERSIZED_STORED_RECEIPT_65537 PASS")
+}
