@@ -504,6 +504,11 @@ func stageWithFault(ctx context.Context, tx pgx.Tx, store es.Store, s scope, c c
 	if exists {
 		return staged{}, inconsistent
 	}
+	// A receipt-absent recovery must carry the original under-fence version.
+	// Without that binding, fail closed rather than treating recovery as new work.
+	if recovering && c.firing() && c.Expected == -1 {
+		return staged{}, es.ErrInvalidEvent
+	}
 	if c.incoming() || (c.firing() && c.Expected == -1) {
 		c.Expected = head
 	}

@@ -384,6 +384,64 @@ func TestSagaPG16TimerOriginalRecovery(t *testing.T) {
 	equalInventory(t, before, f.inventory(t, f.p))
 	t.Log("SAGA_TIMER_ORIGINAL_RECOVERY PASS")
 }
+func TestSagaPG16TimerAbsentReceiptOriginalVersion(t *testing.T) {
+	f := newFixture(t, "timer-absent-receipt")
+	one := f.start(t, past)
+	first := f.claim(t, one.State.Deadline.Ref, time.Minute)
+	c := commandFor("ignored", one.Version, one.State.Deadline.firingInput())
+	before := f.inventory(t, f.p)
+	tx := f.begin(t)
+	p := f.prepare(t, tx, c, first, false)
+	if p.result.Expected != one.Version || p.result.Version != one.Version+1 {
+		t.Fatal("original firing did not bind version")
+	}
+	exact := c
+	exact.Expected = p.result.Expected
+	if err := tx.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	p = staged{}
+	equalInventory(t, before, f.inventory(t, f.p))
+
+	// A legitimate transition advances the stream while the original
+	// deadline remains eligible. Obtain a fresh claim of that same generation.
+	two := f.run(t, commandFor("stock", one.Version, providerResult(f.s, 0, 1, forward, success)), nil)
+	if two.Version != one.Version+1 || two.State.Deadline.Ref != first.Ref() {
+		t.Fatal("intervening transition")
+	}
+	if isDead, err := first.Fail(f.ctx); err != nil || isDead {
+		t.Fatal("release original lease", err)
+	}
+	cl := f.claim(t, first.Ref(), time.Minute)
+	if cl.CommandID() != c.ID || cl.Attempt() != first.Attempt()+1 {
+		t.Fatal("same-generation retry identity")
+	}
+	before = f.inventory(t, f.p)
+	if _, err := execute(f.ctx, f.p, f.store, f.s, c, f.auth, cl, true); !errors.Is(err, es.ErrInvalidEvent) {
+		t.Fatal("receipt-absent recovery refreshed original expected version", err)
+	}
+	equalInventory(t, before, f.inventory(t, f.p))
+	if _, err := execute(f.ctx, f.p, f.store, f.s, exact, f.auth, cl, true); !errors.Is(err, es.ErrVersionConflict) {
+		t.Fatal("stale original expected version accepted", err)
+	}
+	equalInventory(t, before, f.inventory(t, f.p))
+
+	// After a known rollback, a separately chosen fresh invocation may bind
+	// the current version; this is not recovery of the discarded attempt.
+	fresh := f.run(t, c, cl)
+	if fresh.Expected != two.Version || fresh.Version != two.Version+1 || fresh.State.Deadline.Disposition != completed {
+		t.Fatal("fresh firing failed to bind current version")
+	}
+	delta(t, before, f.inventory(t, f.p), c, fresh)
+	next := f.run(t, commandFor("carrier-reject", fresh.Version, providerResult(f.s, 1, 1, forward, noEffect)), nil)
+	if next.Version <= fresh.Version {
+		t.Fatal("historical receipt test did not advance")
+	}
+	f.duplicate(t, c, fresh)
+	exact.Expected = fresh.Expected
+	f.duplicate(t, exact, fresh)
+	t.Log("SAGA_TIMER_ABSENT_RECEIPT_ORIGINAL_VERSION PASS")
+}
 func TestSagaPG16HistoricalNoopEvidence(t *testing.T) {
 	f := newFixture(t, "historical-noop")
 	one := f.start(t, future)
