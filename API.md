@@ -37,6 +37,7 @@ The external-package test exercises typed registration, upcast replay, independe
 - `0006_reactor_inflight_lease_idx.sql`
 - `0007_reactor_seed_pass_ceiling.sql` (see [reactor seeding upgrade](REACTOR_SEED_UPGRADE.md))
 - `0008_integration_events.sql` (required for opt-in integration mapping)
+- `0009_durable_timers.sql` (required before any valid timer API, including an empty claim; see [upgrade and rollback](DURABLE_TIMERS_UPGRADE.md))
 
 Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be modified by the caller without affecting subsequent calls. No migration is executed, no connection is opened, and no migration ledger is maintained by the library. Keep ordered migrations, transaction boundaries and checksums in your application-controlled tooling.
 
@@ -100,6 +101,6 @@ Use trusted receipt-derived scope, command and original commit parameters (or ex
 
 Follow the [migration 0008 upgrade and rollback checklist](INTEGRATION_EVENTS_UPGRADE.md). Apply additive 0008 per intended schema through the caller's migration ledger/lock before new opt-in use. Original 0001..0007 bytes and legacy outbox/reactor/receipt semantics remain unchanged; old binaries may still use legacy append/read, but omit integration intents. For completeness quiesce/upgrade all relevant writers before enablement; no automatic historical backfill. FK RESTRICT retains source/outbox lineage and child records have no mutable status, automatic deletion or library update/delete API. Restrict UPDATE/DELETE by trusted grants; owner/direct SQL is outside the supported isolation claim. Roll back binaries by disabling mapping and retaining all committed child rows and obligations. A reverse DDL drop is safe only for an empty unactivated table: quiesce writers, take the caller migration lock plus ACCESS EXCLUSIVE on the child table, verify zero rows and DROP TABLE RESTRICT in the same transaction. Refuse nonempty drop; retain/archive by explicit operator policy, never destroy committed messages or rewrite old migrations. No automatic down migration.
 
-## Durable timers (opt-in development API)
+## Durable timers (opt-in v0.5.0 API)
 
-See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. Existing released v0.4.0 documentation covers eight migrations; this development API adds 0009.
+See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; the v0.5.0 candidate adds 0009. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).

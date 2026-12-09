@@ -7,23 +7,26 @@ provider. Read [Developer contract](API.md) before adopting.
 
 ## 1. Prepare the environment
 
-These instructions describe the v0.4.0 candidate. The published version is v0.3.0.
-Use the v0.4.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
-are verified. Until then, install v0.3.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.3.0/QUICKSTART.md) (seven migrations), not these candidate steps.
+These instructions describe the v0.5.0 candidate. The preceding published version is v0.4.0.
+Use the v0.5.0 pin and tagged checkout only after its [tag and module publication](https://github.com/stovecad/go-event-sourcing/releases)
+are verified. Until then, install v0.4.0 and follow its [tagged Quickstart](https://github.com/stovecad/go-event-sourcing/blob/v0.4.0/QUICKSTART.md) (eight migrations), not these candidate steps.
 
 In your application's Go module:
 
 ```sh
-go get github.com/stovecad/go-event-sourcing@v0.4.0
+go get github.com/stovecad/go-event-sourcing@v0.5.0
 ```
 
-For a fresh v0.4.0 database, the application explicitly applies all eight numbered
-migrations in order. When upgrading from v0.2.0 or v0.3.0, verify the seven recorded
+For a fresh v0.5.0 database, the application explicitly applies all nine numbered
+migrations in order. From v0.4.0 verify all eight recorded migrations and apply additive
+0009 exactly once before any valid timer API (even an empty claim). Follow the
+[0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md). Old writers omit scheduling; no historical backfill.
+When upgrading from v0.2.0 or v0.3.0, first verify the seven recorded
 checksums and apply additive 0008 exactly once before opt-in integration mapping,
 even for a zero-output mapper. Legacy append remains compatible without 0008.
 For upgrades from v0.1.x, preserve the existing six and apply additive 0007 exactly once;
 follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md) before activating
-new historical seed workers. Then follow the [0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md). No historical backfill; old writers omit integration intents.
+new historical seed workers. Then follow the [0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md). No historical backfill; old writers omit integration intents. Then follow the 0009 guide.
 Use `es.MigrationSQL(name)` to retrieve the exact bytes (see the
 [ordered migration list](API.md#migration-distribution)); execute them using
 your own migration runner and record their applied versions. The library
@@ -31,10 +34,10 @@ does not connect or run DDL on import. Never apply fixture resets to shared
 or production databases.
 
 For the repository's original database-free example and real-PG transaction
-tests below, check out the v0.4.0 source separately after verified publication:
+tests below, check out the v0.5.0 source separately after verified publication:
 
 ```sh
-git clone --branch v0.4.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
+git clone --branch v0.5.0 --depth 1 https://github.com/stovecad/go-event-sourcing.git
 cd go-event-sourcing
 export GOWORK=off
 ```
@@ -245,8 +248,8 @@ COMMIT and independent read-only bounded replay. It includes guarded
 disposable PostgreSQL 16 setup and race-enabled tests for successful
 readback, duplicate-receipt rollback and stale CAS.
 
-The example was introduced in v0.1.1 and is included in the v0.4.0 candidate. Use the same
-versioned checkout from step 1 (eight migrations including integration-event 0008); do not mix the
+The example was introduced in v0.1.1 and is included in the v0.5.0 candidate. Use the same
+versioned checkout from step 1 (nine migrations including integration-event 0008 and durable-timer 0009); do not mix the
 current guide with older migration inventory.
 
 Follow the [example's run instructions](examples/labels-postgres/README.md#run-against-a-dedicated-postgresql-16-instance)
@@ -288,8 +291,8 @@ as the setup/cleanup pattern, replacing the example's Go commands with your
 test command in the owned container block. Use a process-wide test timeout.
 Missing PG_URL skips only outside the required lane; invalid configuration fails.
 
-Each v0.4.0 fixture applies all eight embedded migrations to a unique owned schema.
-The v0.3.0 fixture applies seven; use documentation matching your module version.
+Each v0.5.0 fixture applies all nine embedded migrations to a unique owned schema.
+The v0.4.0 fixture applies eight and the v0.3.0 fixture seven; use documentation matching your module version.
 The fixture-owned pool allows four connections plus one independent setup/cleanup
 connection. Do not close or reconfigure the pool; join workers, end transactions,
 close rows and release borrowers. Register bounded application-owned DDL cleanup
@@ -297,6 +300,8 @@ after Open. A drain/ownership/cleanup failure retains or requires discarding the
 disposable instance, not forced Close or destructive recovery.
 
 ## 7. Next steps
+
+To opt into durable timers, first apply [migration 0009](DURABLE_TIMERS_UPGRADE.md). See the [Durable Timers contract](DURABLE_TIMERS.md) for caller-owned scheduling, application-owned ticks, exact-generation claim and final completion fence. CompleteWithinTx must be the last mutation before immediate physical COMMIT; roll back the whole transaction on every error, even a healthy SQL transaction. Resolve uncertain commits through the original authorized receipt and exact generation; never repair or substitute it. No timer scheduling during replay or external I/O before commit.
 
 To opt into integration events, see the [API contract](API.md#integration-events-opt-in) and [0008 upgrade/rollback guide](INTEGRATION_EVENTS_UPGRADE.md). Keep the existing caller-owned authorization, command fence, receipt and transaction. Roll back the entire transaction on any error, acknowledge only after physical COMMIT, and recover original committed messages rather than remapping after an uncertain outcome. Integration intents are not transport delivery.
 

@@ -1,6 +1,6 @@
 # Go Event Sourcing v0.4.0 — Bounded Contexts & Integration Events
 
-Release candidate notes. The v0.4.0 tag and public module are not yet published. The currently published release is [v0.3.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.3.0).
+Published on 2026-12-09: [v0.4.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.4.0). These are historical eight-migration release notes; use the [tagged documentation](https://github.com/stovecad/go-event-sourcing/tree/v0.4.0).
 
 ## What's new
 
@@ -16,14 +16,14 @@ Go 1.25.0 minimum; PostgreSQL 16 tested. Existing Store/Append/Receipt/Outbox/Re
 
 Old writers continue to work with 0008 but produce no integration intents. Quiesce and upgrade all relevant writers before promising complete integration output. No historical backfill. Keep committed integration rows when rolling back binaries; dropping a nonempty table would lose publication intent. See the [migration 0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md) and [API contract](API.md#integration-events-opt-in). For v0.1.x, the separate 0007 reactor upgrade requirements still apply.
 
-Once the v0.4.0 tag and public module are verified:
+Install the published version:
 ```sh
 go get github.com/stovecad/go-event-sourcing@v0.4.0
 ```
-Until then use v0.3.0 and its tagged documentation.
+For later versions use the documentation matching the installed module.
 
 ## Qualification and limits
 
 The candidate's real PG16/race tests cover zero/one/many mappings, exact bytes and separate contexts, failed mapper/partial insert/receipt/CAS rollback, concurrent command recovery, replay/snapshot/projector/reactor compatibility, populated-schema upgrade, empty-only reverse rehearsal and retention. An independently compiled public v0.3.0 writer/reader was run against the upgraded schema. The lost-ACK case uses a real physical COMMIT followed by a synthetic error, not a real network fault. The repository's required qualification builds the pinned legacy executable through `scripts/qualify.sh`; external application tests using `pgtest.Open(t)` do not require that repository-only compatibility probe.
 
-These are qualified persistence and compatibility paths, not production security, provider idempotency, exactly-once delivery, throughput or zero-downtime guarantees. Integration messages are publication intents; there is no built-in dispatch, retry, polling or delivery acknowledgement for them. Research discovery experiments, durable timers and Process Managers are not part of this release. Final exact master qualification, tag, publication and public Go acquisition are separate gates.
+These are qualified persistence and compatibility paths, not production security, provider idempotency, exactly-once delivery, throughput or zero-downtime guarantees. Integration messages are publication intents; there is no built-in dispatch, retry, polling or delivery acknowledgement for them. Research discovery experiments, durable timers and Process Managers are not part of this release. Final exact master qualification passed ([CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48195696386)); v0.4.0 was subsequently published.
