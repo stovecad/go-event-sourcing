@@ -169,6 +169,45 @@ func TestPM01AAtomicScheduleRollbackReplay(t *testing.T) {
 	}
 	pmAssertWrites(t, c, reader, 1)
 	bc01History(t, c, s, p, "scheduled")
+	replayTx := bc01Begin(t, c, p)
+	defer replayTx.Rollback(c)
+	history, err := s.LoadStreamWithinTx(c, replayTx, key, 0)
+	root := bc02Root(t, s)
+	if err != nil || root.Rehydrate(history) != nil || root.Version() != 1 || len(root.PendingEvents()) != 0 || replayTx.Commit(c) != nil {
+		t.Fatal("aggregate replay", err)
+	}
+	snapshotCodec := es.SnapshotCodec[[]string]{SchemaVersion: 1, Encode: func(v []string) (json.RawMessage, error) {
+		return json.Marshal(v)
+	}, Decode: func(raw json.RawMessage) ([]string, error) {
+		var v []string
+		err := json.Unmarshal(raw, &v)
+		return v, err
+	}}
+	save := bc01Begin(t, c, p)
+	defer save.Rollback(c)
+	if err := es.SaveAggregateSnapshotWithinTx(c, save, root, snapshotCodec); err != nil || save.Commit(c) != nil {
+		t.Fatal("snapshot save", err)
+	}
+	restore := bc01Begin(t, c, p)
+	defer restore.Rollback(c)
+	restored := bc02Root(t, s)
+	report, err := es.RestoreAggregateWithinTx(c, restore, s, restored, snapshotCodec, nil)
+	if err != nil || !report.UsedSnapshot || restored.Version() != 1 || len(restored.PendingEvents()) != 0 || restore.Commit(c) != nil {
+		t.Fatal("snapshot restore", err)
+	}
+	pr := es.Projector{Name: "pm-replay", Generation: 1, AggregateType: key.AggregateType, Store: s, Apply: func(_ context.Context, _ pgx.Tx, _ es.AggregateKey, page []es.EventEnvelope) error {
+		if len(page) != 1 {
+			return es.ErrEventGap
+		}
+		return nil
+	}}
+	if n, err := pr.ProjectStreamPage(c, p, key, 1); err != nil || n != 1 {
+		t.Fatal("projection", err)
+	}
+	reactor := es.Reactor{Name: "pm-replay", OrganizationID: key.OrganizationID, EventTypes: []string{codec.Type}, Store: s, Handle: func(context.Context, es.EventEnvelope) error { return nil }}
+	if report, err := reactor.TickOnce(c, p); err != nil || !report.Delivered {
+		t.Fatal("legacy reactor", err)
+	}
 	if count(t, c, reader, "SELECT count(*) FROM es_timers WHERE status='pending' AND generation=1 AND max_attempts=5 AND due_at=next_attempt_at") != 1 {
 		t.Fatal("durable timer or replay side effect")
 	}
@@ -285,14 +324,39 @@ func TestPM01AClaimLeaseRetry(t *testing.T) {
 	}
 	tx = bc01Begin(t, c, p)
 	defer tx.Rollback(c)
-	if err := es.RequeueDeadTimerWithinTx(c, tx, next); err != nil || tx.Rollback(c) != nil {
-		t.Fatal("redrive rollback", err)
+	pmAuthority(t, c, p)
+	s := storeFor(t)
+	operatorOutcome, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorReceipt := es.Receipt{Key: key, CommandID: "operator-redrive", ActorID: "operator", CanonicalDigest: "authorized-redrive", OriginalExpectedVersion: 0, Outcome: operatorOutcome}
+	redrive := func(tx pgx.Tx) error {
+		if _, err := tx.Exec(c, "INSERT INTO pm_authority VALUES('operator-redrive')"); err != nil {
+			return err
+		}
+		if err := s.InsertReceiptWithinTx(c, tx, operatorReceipt); err != nil {
+			return err
+		}
+		return es.RequeueDeadTimerWithinTx(c, tx, next)
+	}
+	if err := redrive(tx); err != nil {
+		t.Fatal("tentative redrive", err)
+	}
+	if count(t, c, reader, "SELECT count(*) FROM pm_authority") != 0 || count(t, c, reader, "SELECT count(*) FROM es_receipts") != 0 || count(t, c, reader, "SELECT count(*) FROM es_timers WHERE generation=2 AND status='dead'") != 1 || tx.Rollback(c) != nil {
+		t.Fatal("redrive rollback or visibility")
 	}
 	pmNoClaim(t, c, p, w)
+	if count(t, c, reader, "SELECT count(*) FROM pm_authority") != 0 || count(t, c, reader, "SELECT count(*) FROM es_receipts") != 0 {
+		t.Fatal("redrive rollback leaked")
+	}
 	tx = bc01Begin(t, c, p)
 	defer tx.Rollback(c)
-	if err := es.RequeueDeadTimerWithinTx(c, tx, next); err != nil || tx.Commit(c) != nil {
+	if err := redrive(tx); err != nil || tx.Commit(c) != nil {
 		t.Fatal("redrive", err)
+	}
+	if count(t, c, reader, "SELECT count(*) FROM pm_authority WHERE id='operator-redrive'") != 1 || count(t, c, reader, "SELECT count(*) FROM es_receipts WHERE command_id='operator-redrive' AND actor_id='operator' AND digest='authorized-redrive' AND outcome=$1::jsonb", string(operatorOutcome)) != 1 {
+		t.Fatal("redrive audit and original ref")
 	}
 	again := pmClaim(t, c, p, w)
 	if again.CommandID() != id || again.Attempt() != 1 {
@@ -497,6 +561,13 @@ func TestPM01AFenceRaces(t *testing.T) {
 func pmRecover(c context.Context, tx pgx.Tx, cl *es.TimerClaim, want es.Receipt) (bool, error) {
 	ref := cl.Ref()
 	cmd := cl.Command()
+	if want.Key != cmd.Target || want.CommandID != cl.CommandID() || want.CanonicalDigest != pmDigest(ref, cmd) {
+		return false, es.ErrTimerConflict
+	}
+	// Fixture's existing application serialization fence, not a library API.
+	if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+		return false, err
+	}
 	var status, typ, id, commandType string
 	var version, maxAttempts int
 	var payload []byte
@@ -510,7 +581,7 @@ func pmRecover(c context.Context, tx pgx.Tx, cl *es.TimerClaim, want es.Receipt)
 	var expected int64
 	var outcome []byte
 	err = tx.QueryRow(c, "SELECT actor_id,digest,original_expected_version,outcome FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id=$4", want.Key.OrganizationID, want.Key.AggregateType, want.Key.AggregateID, want.CommandID).Scan(&actor, &digest, &expected, &outcome)
-	if errors.Is(err, pgx.ErrNoRows) && status != "completed" {
+	if errors.Is(err, pgx.ErrNoRows) && (status == "pending" || status == "inflight") {
 		return false, nil
 	}
 	var actual, original pmOutcome
@@ -571,6 +642,8 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 		func(r *es.Receipt) { r.ActorID = "foreign" },
 		func(r *es.Receipt) { r.CanonicalDigest = "wrong" },
 		func(r *es.Receipt) { r.OriginalExpectedVersion++ },
+		func(r *es.Receipt) { r.Key.AggregateID = "foreign" },
+		func(r *es.Receipt) { r.CommandID = "substitute" },
 	} {
 		bad := want
 		modify(&bad)
@@ -580,6 +653,27 @@ func TestPM01AReceiptRecovery(t *testing.T) {
 			t.Fatal("receipt mismatch", err)
 		}
 	}
+	// Inject only within rolled-back fixture transactions, never a repair.
+	for _, sql := range []string{
+		"DELETE FROM es_receipts WHERE command_id=$1",
+		"UPDATE es_receipts SET outcome=jsonb_set(outcome,'{CommandID}',to_jsonb('foreign'::text)) WHERE command_id=$1",
+		"UPDATE es_receipts SET outcome=jsonb_set(outcome,'{Ref,Generation}','2'::jsonb) WHERE command_id=$1",
+		"UPDATE es_receipts SET outcome=jsonb_set(outcome,'{Target,AggregateID}',to_jsonb('foreign'::text)) WHERE command_id=$1",
+		"UPDATE es_receipts SET outcome=jsonb_set(outcome,'{Digest}',to_jsonb('foreign'::text)) WHERE command_id=$1",
+	} {
+		tx = bc01Begin(t, c, p)
+		defer tx.Rollback(c)
+		if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(c, sql, want.CommandID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("fixture inconsistent completed receipt", err)
+		}
+		if ok, err := pmRecover(c, tx, cl, want); ok || !errors.Is(err, es.ErrTimerConflict) || tx.Rollback(c) != nil {
+			t.Fatal("inconsistent completed receipt accepted", err)
+		}
+	}
+	pmAssertWrites(t, c, reader, 1)
 	pmNoClaim(t, c, p, pmWorker())
 	pmSchedule(t, c, p, pmKey("noop"), pmCommand(pmPast, 5))
 	noop := pmClaim(t, c, p, pmWorker())
@@ -674,6 +768,21 @@ func TestPM01AUpgradeCompatibility(t *testing.T) {
 	defer tx.Rollback(c)
 	if _, err := es.ScheduleTimerWithinTx(c, tx, pmKey("missing"), pmCommand(pmPast, 1)); !bc01SQLState(err, "42P01") || tx.Rollback(c) != nil {
 		t.Fatal("missing migration schedule", err)
+	}
+	refMissing := es.TimerRef{Key: pmKey("missing"), Generation: 1}
+	for _, mutate := range []func(pgx.Tx) error{
+		func(tx pgx.Tx) error { return es.CancelTimerWithinTx(c, tx, refMissing) },
+		func(tx pgx.Tx) error {
+			_, err := es.RescheduleTimerWithinTx(c, tx, refMissing, pmCommand(pmPast, 1))
+			return err
+		},
+		func(tx pgx.Tx) error { return es.RequeueDeadTimerWithinTx(c, tx, refMissing) },
+	} {
+		tx = bc01Begin(t, c, p)
+		defer tx.Rollback(c)
+		if err := mutate(tx); !bc01SQLState(err, "42P01") || tx.Rollback(c) != nil {
+			t.Fatal("missing migration valid mutator", err)
+		}
 	}
 	var before string
 	if err := reader.QueryRow(c, "SELECT row_to_json(d)::text FROM es_reactor_deliveries d WHERE reactor='pm-upgrade' AND event_id=$1", pre.EventID).Scan(&before); err != nil {
@@ -814,6 +923,9 @@ func TestPM01AGenerationCASAndCommitAfterExpiry(t *testing.T) {
 			cl := pmClaim(t, c, p, pmWorker())
 			tx := bc01Begin(t, c, p)
 			defer tx.Rollback(c)
+			if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+				t.Fatal(err)
+			}
 			pmWrite(t, c, tx, s, cl, 0)
 			pmExec(t, c, p, "UPDATE es_timers SET lease_until=clock_timestamp()+interval '700 milliseconds' WHERE timer_id='locked'")
 			if err := cl.CompleteWithinTx(c, tx); err != nil {
@@ -830,21 +942,33 @@ func TestPM01AGenerationCASAndCommitAfterExpiry(t *testing.T) {
 				pmAssertWrites(t, c, reader, 1)
 				pmNoClaim(t, c, p, pmWorker())
 			} else {
+				recovery := bc01Begin(t, c, p)
+				defer recovery.Rollback(c)
+				result := make(chan error, 1)
+				go func() {
+					ok, err := pmRecover(c, recovery, cl, pmReceipt(cl, 0))
+					if ok && err == nil {
+						err = errors.New("unexpected committed receipt")
+					}
+					result <- err
+				}()
+				pmBlocked(t, c, reader, tx.Conn().PgConn().PID())
 				if tx.Rollback(c) != nil {
 					t.Fatal("definitive rollback")
 				}
-				pmAssertWrites(t, c, reader, 0)
-				tx = bc01Begin(t, c, p)
-				defer tx.Rollback(c)
-				if ok, err := pmRecover(c, tx, cl, pmReceipt(cl, 0)); ok || err != nil || tx.Rollback(c) != nil {
-					t.Fatal("receipt absent after definitive rollback", err)
+				if err := <-result; err != nil || recovery.Commit(c) != nil {
+					t.Fatal("serialized absence after rollback", err)
 				}
+				pmAssertWrites(t, c, reader, 0)
 				fresh := pmClaim(t, c, p, pmWorker())
 				if fresh.CommandID() != cl.CommandID() || fresh.Attempt() != 2 {
 					t.Fatal("fresh reclaim identity")
 				}
 				tx = bc01Begin(t, c, p)
 				defer tx.Rollback(c)
+				if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+					t.Fatal(err)
+				}
 				pmWrite(t, c, tx, s, fresh, 0)
 				if err := fresh.CompleteWithinTx(c, tx); err != nil || tx.Commit(c) != nil {
 					t.Fatal("fresh command commit", err)
@@ -854,4 +978,86 @@ func TestPM01AGenerationCASAndCommitAfterExpiry(t *testing.T) {
 		})
 	}
 	t.Log("PM01A_GENERATION_CAS_AND_LOCKED_FENCE_COMMIT PASS")
+}
+
+func TestPM01ATypedCommandAcknowledgment(t *testing.T) {
+	p := pgtest.Open(t)
+	c := contextFor(t)
+	pmAuthority(t, c, p)
+	reader := readConn(t, c, p)
+	s := storeFor(t)
+	ref := pmSchedule(t, c, p, pmKey("typed"), pmCommand(pmPast, 5))
+	cl := pmClaim(t, c, p, pmWorker())
+	root := bc02Root(t, s)
+	event, err := codec.Encode(label{Name: "timer"})
+	if err != nil || root.Record(event) != nil {
+		t.Fatal("record", err)
+	}
+	tx := bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+		t.Fatal(err)
+	}
+	want := pmReceipt(cl, 0)
+	meta := es.EventMetadata{CommitID: want.CommandID, CommandID: want.CommandID, ActorID: want.ActorID}
+	stored, err := es.AppendAggregatePendingWithinTx(c, tx, s, root, meta)
+	if err != nil || len(stored) != 1 || root.Version() != 0 || len(root.PendingEvents()) != 1 {
+		t.Fatal("tentative typed append", err)
+	}
+	if _, err := tx.Exec(c, "INSERT INTO pm_authority VALUES($1)", want.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertReceiptWithinTx(c, tx, want); err != nil {
+		t.Fatal(err)
+	}
+	// Prove a stale typed root cannot be acknowledged as committed.
+	cancel := bc01Begin(t, c, p)
+	defer cancel.Rollback(c)
+	if err := es.CancelTimerWithinTx(c, cancel, ref); err != nil || cancel.Commit(c) != nil {
+		t.Fatal("cancel winner", err)
+	}
+	if err := cl.CompleteWithinTx(c, tx); !errors.Is(err, es.ErrTimerLeaseLost) || tx.Rollback(c) != nil {
+		t.Fatal("typed rollback", err)
+	}
+	root.DiscardPending()
+	if root.Version() != 0 || len(root.PendingEvents()) != 0 {
+		t.Fatal("discard after lost lease")
+	}
+	pmAssertWrites(t, c, reader, 0)
+
+	pmSchedule(t, c, p, pmKey("typed-committed"), pmCommand(pmPast, 5))
+	fresh := pmClaim(t, c, p, pmWorker())
+	root = bc02Root(t, s)
+	if err := root.Record(event); err != nil {
+		t.Fatal(err)
+	}
+	tx = bc01Begin(t, c, p)
+	defer tx.Rollback(c)
+	if _, err := tx.Exec(c, "SELECT pg_advisory_xact_lock(9230101)"); err != nil {
+		t.Fatal(err)
+	}
+	want = pmReceipt(fresh, 0)
+	meta = es.EventMetadata{CommitID: want.CommandID, CommandID: want.CommandID, ActorID: want.ActorID}
+	stored, err = es.AppendAggregatePendingWithinTx(c, tx, s, root, meta)
+	if err != nil || len(stored) != 1 {
+		t.Fatal("typed append", err)
+	}
+	if _, err := tx.Exec(c, "INSERT INTO pm_authority VALUES($1)", want.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertReceiptWithinTx(c, tx, want); err != nil || fresh.CompleteWithinTx(c, tx) != nil {
+		t.Fatal("typed completion", err)
+	}
+	if root.Version() != 0 || len(root.PendingEvents()) != 1 {
+		t.Fatal("premature aggregate acknowledgment")
+	}
+	pmAssertWrites(t, c, reader, 0)
+	if err := tx.Commit(c); err != nil {
+		t.Fatal("physical commit", err)
+	}
+	if err := root.AcceptCommitted(stored); err != nil || root.Version() != 1 || len(root.PendingEvents()) != 0 {
+		t.Fatal("acknowledge original envelopes only after commit", err)
+	}
+	pmAssertWrites(t, c, reader, 1)
+	t.Log("PM01A_TYPED_COMMIT_ACK_AND_LOST_LEASE_DISCARD PASS")
 }

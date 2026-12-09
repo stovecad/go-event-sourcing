@@ -21,6 +21,9 @@ func TestTimerValidationAndIdentity(t *testing.T) {
 	ref := TimerRef{Key: k, Generation: 1}
 	c := &TimerClaim{ref: ref, command: normalized, attempt: 1}
 	id := c.CommandID()
+	if id != "sc-es-timer-v1-abc7f141d0a820a6f5fefb6efc87dcc0ecae567782abbf26691c2f899e8bda16" {
+		t.Fatal("stable command ID golden vector")
+	}
 	if len(id) != len("sc-es-timer-v1-")+64 || !strings.HasPrefix(id, "sc-es-timer-v1-") {
 		t.Fatal("command ID")
 	}
