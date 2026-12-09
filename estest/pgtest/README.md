@@ -7,7 +7,7 @@ in the required integration-test lane. See the disposable Docker setup in
 Never point this helper at a production/shared instance. Missing PG_URL
 skips only outside the required lane. Invalid/unsafe configuration fails.
 
-Import the fixture from your application's test package (v0.3.0 candidate):
+Import the fixture from your application's test package (introduced in v0.3.0; this guide describes the v0.4.0 candidate):
 
 ```go
 package integration_test
@@ -40,7 +40,7 @@ schema. The role must be able to create and remove its own fixture schema.
 Use a process-wide test timeout; never reuse the disposable password for
 a shared or production service.
 
-The fixture applies the exact eight embedded migrations in a random owned
+The v0.4.0 fixture applies the exact eight embedded migrations in a random owned
 schema. This test-only DDL is not a production migration runner. No migration tracking,
 replay/dispatch/persistence wrapper or provider is supplied. The pool is fixture-owned (max 4
 connections plus one independent setup/cleanup connection per fixture).
@@ -74,4 +74,4 @@ reactor committed claim/retry/stable intent key/renew/fence/DLQ. The fake
 intent port records requests, not provider execution. No exactly-once,
 network fault injection or production deployment guarantee.
 
-Full required qualification (`scripts/qualify.sh`) additionally builds an isolated consumer pinned to public v0.3.0 from verified cached module bytes, then passes its executable to the BC02 upgrade test. A direct optional local PG run without `ES_BC02_LEGACY_BIN` exercises the legacy method but reports the pinned binary check NOT_RUN; required PG qualification fails if it is absent. The CI acquisition step fetches the exact pin before offline qualification.
+The repository's full required qualification (`scripts/qualify.sh`) additionally builds an isolated consumer pinned to public v0.3.0 from verified cached module bytes, then passes its executable to the BC02 upgrade test. A direct optional local PG run without `ES_BC02_LEGACY_BIN` exercises the legacy method but reports the pinned binary check NOT_RUN; the required repository BC02 lane fails if it is absent. The CI acquisition step fetches the exact pin before offline qualification. Ordinary external application tests using pgtest.Open(t) do not run the repository-only BC02 compatibility probe and do not need ES_BC02_LEGACY_BIN. The published v0.3.0 fixture applies seven migrations; use its tagged guide when pinned to that release.

@@ -1,6 +1,6 @@
 # Projection and reactor handler testing recipes
 
-Accepted runnable recipes (DX-02B, #13), included in the v0.3.0 candidate. No new public API. See [external-package examples and tests](handler_recipes_test.go).
+Accepted runnable recipes (DX-02B, #13), introduced in published v0.3.0. No new public API. See [external-package examples and tests](handler_recipes_test.go).
 
 ## Minimal contract
 

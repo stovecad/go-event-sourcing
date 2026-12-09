@@ -1,8 +1,24 @@
 # Changelog
 
-## Unreleased — v0.3.0 candidate
+## Unreleased — v0.4.0 candidate
 
-Developer experience release; not published yet.
+Bounded Contexts & Integration Events; not published yet.
+
+### Added
+
+- Trusted schema-routing contract and real two-schema PostgreSQL tests for Store, Projector, Reactor, migration scope, pool reuse and reconnect (#25). Same-name advisory locks and legacy external effect keys retain their existing scope; schema routing is not authorization.
+- Opt-in `Store.AppendWithIntegrationWithinTx` and `AppendAggregatePendingWithIntegrationWithinTx` (#27): pure ordered mapping of each newly appended domain event to 0..N independently versioned integration intents, exact UTF-8 JSON bytes, stable producer-context/source identity and caller-owned atomic persistence. No transport or historical remapping.
+- Additive `0008_integration_events.sql`: one child relation of the original outbox, FK RESTRICT and per-source ordinal identity. Required before opt-in even for zero outputs; 0001–0007 unchanged.
+
+### Compatibility and safety
+
+- Go 1.25.0 minimum, dependency pins and legacy Store/Append/Receipt/Outbox/Reactor behavior unchanged. Actual independently built v0.3.0 writer/reader tested on the upgraded schema. Old writers omit intents; fence and upgrade all relevant writers before promising completeness.
+- Caller owns authorization, full rollback on any error, receipt/fence recovery and external deduplication. Retain committed integration rows on binary rollback; empty-only reverse DDL under lock. No broker, exactly-once delivery, automatic schema authorization, real network-fault or production rollout claim.
+- Real PG16/race and locked consumer qualification passed on [functional master](https://github.com/stovecad/go-event-sourcing/actions/runs/48133678953). Final documentation and public release acquisition remain separate gates. See [release notes](RELEASE_NOTES_v0.4.0.md) and [0008 upgrade/rollback](INTEGRATION_EVENTS_UPGRADE.md). Discovery research and future Durable Timers/Process Managers excluded.
+
+## v0.3.0 — 2026-12-08
+
+Published: [v0.3.0](https://github.com/stovecad/go-event-sourcing/releases/tag/v0.3.0). Testing & Developer Experience.
 
 ### Added
 
@@ -14,7 +30,7 @@ Developer experience release; not published yet.
 
 - Go 1.25.0 minimum, dependency pins, production APIs and all seven migration files unchanged from v0.2.0. No additional migration for a v0.2.0 database.
 - Pure tests prove callback behavior only; real PostgreSQL tests prove the exercised durable paths, not production deployment, provider idempotency, exactly-once delivery or real network faults. Fixture cleanup fails closed on leaks/ownership refusal; it cannot force a blocked pool Close to finish.
-- See [testing guide](estest/README.md), [handler recipes](estest/HANDLER_TESTING_CONTRACT.md), [PG fixture](estest/pgtest/README.md) and [release notes candidate](RELEASE_NOTES_v0.3.0.md). Discovery research is excluded.
+- See [testing guide](estest/README.md), [handler recipes](estest/HANDLER_TESTING_CONTRACT.md), [PG fixture](estest/pgtest/README.md) and [release notes](RELEASE_NOTES_v0.3.0.md). Discovery research is excluded.
 
 ## v0.2.0 — 2026-12-08
 
