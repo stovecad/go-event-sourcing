@@ -140,13 +140,13 @@ lock and one bounded transaction in the exact trusted schema:
 -- Replace trusted_schema with the safely quoted, verified schema identifier.
 LOCK TABLE "trusted_schema".es_inbox_receipts IN ACCESS EXCLUSIVE MODE;
 -- Runner must already have proved never activated; otherwise abort.
-DO $
+DO $inbox_guard$
 BEGIN
   IF EXISTS (SELECT 1 FROM "trusted_schema".es_inbox_receipts) THEN
     RAISE EXCEPTION 'Inbox retains receipts: reverse refused';
   END IF;
 END;
-$;
+$inbox_guard$;
 DROP TABLE "trusted_schema".es_inbox_receipts RESTRICT;
 DROP FUNCTION "trusted_schema".es_inbox_require_complete() RESTRICT;
 -- Runner MUST reverse only the 0010 ledger entry in this same transaction.
