@@ -4,7 +4,7 @@
 
 Use a qualified, published checkout or module. Rehearse backup/restore, the migration runner, role grants, trusted schema routing, caller transaction/receipt fencing and worker shutdown in a disposable environment. The library supplies SQL with MigrationSQL; the application owns migration execution and the durable ledger. Plan bounded lock/statement timeouts and possible downtime. No automatic backfill or zero-downtime promise.
 
-Fresh installation: apply 0001–0009 in order. From v0.4.0: verify all eight prior applied migrations, then apply 0009 exactly once. From v0.2.0/v0.3.0: follow [0008](INTEGRATION_EVENTS_UPGRADE.md) first. From v0.1.x: first follow [0007](REACTOR_SEED_UPGRADE.md) including old-seeder quiescence, then 0008 and 0009. Never edit/replay recorded migrations or reset prior ledger checksums.
+Fresh installation: apply 0001–0009 in order. From v0.4.0: verify all eight prior applied migrations, then apply 0009 exactly once. From v0.2.0/v0.3.0: verify the seven recorded migrations, follow [0008](INTEGRATION_EVENTS_UPGRADE.md) to apply 0008 exactly once, then follow this guide to verify all eight and apply 0009 exactly once. From v0.1.x: first follow [0007](REACTOR_SEED_UPGRADE.md) including old-seeder quiescence, then 0008 and 0009. Never edit/replay recorded migrations or reset prior ledger checksums.
 
 Verify the exact release migration bytes using `git hash-object -- migrations/<filename>` from a qualified checkout (Git blob SHA-1, **not** plain file SHA-1). If the application's ledger uses another checksum format, validate that ledger with its own algorithm and independently compare source bytes to these blobs:
 

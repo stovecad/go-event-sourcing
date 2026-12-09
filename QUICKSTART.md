@@ -22,8 +22,10 @@ migrations in order. From v0.4.0 verify all eight recorded migrations and apply 
 0009 exactly once before any valid timer API (even an empty claim). Follow the
 [0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md). Old writers omit scheduling; no historical backfill.
 When upgrading from v0.2.0 or v0.3.0, first verify the seven recorded
-checksums and apply additive 0008 exactly once before opt-in integration mapping,
-even for a zero-output mapper. Legacy append remains compatible without 0008.
+checksums and follow the [0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md)
+to apply additive 0008 exactly once. Then follow the [0009 guide](DURABLE_TIMERS_UPGRADE.md).
+Apply 0008 before opt-in integration mapping, even for a zero-output mapper.
+Legacy append remains compatible without 0008.
 For upgrades from v0.1.x, preserve the existing six and apply additive 0007 exactly once;
 follow the [reactor upgrade/rollback guide](REACTOR_SEED_UPGRADE.md) before activating
 new historical seed workers. Then follow the [0008 upgrade and rollback guide](INTEGRATION_EVENTS_UPGRADE.md). No historical backfill; old writers omit integration intents. Then follow the 0009 guide.
