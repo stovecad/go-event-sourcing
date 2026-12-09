@@ -91,6 +91,106 @@ SKIPS
 LC_ALL=C awk '/^[[:space:]]*--- SKIP: / { print $3 }' "$scratch/pg-race.log" | LC_ALL=C sort > "$scratch/actual-skips"
 diff -u "$scratch/expected-skips" "$scratch/actual-skips"
 echo "ES_OSS_EXACT_OPTIONAL_SKIPS_4_OF_4 PASS"
+
+# ES-OBS-01: bounded non-race measurements on this same trusted PG fixture.
+# All three modes use equal work; require three actual rows per subbenchmark.
+echo "ES_OBS_01_BENCH_ENV GOMAXPROCS=2"
+go version
+GOMAXPROCS=2 go test -mod=readonly -p 1 -run '^# Execute the public synthetic example; compilation alone is insufficient.
+example="$(go run -mod=readonly ./examples/labels)"
+printf '%s\n' "$example"
+test "$example" = 'staged labels: [example]; pending events: 1'
+echo "ES_OSS_LABELS_EXAMPLE PASS"
+# Run the PostgreSQL CLI itself (in addition to the race-enabled package tests).
+pg_example="$(go run -mod=readonly -race ./examples/labels-postgres)"
+printf '%s\n' "$pg_example"
+test "$pg_example" = 'committed version: 1; replayed labels: [example]; receipt: 1; outbox: 1'
+echo "ES_OSS_LABELS_POSTGRES_EXAMPLE PASS"
+# Independent consumer: separate go.mod and working directory, no parent workspace.
+mkdir "$scratch/consumer" "$scratch/library"
+# Copy the standalone module outside its original tree; no sibling source dependency.
+cp -R "$root/." "$scratch/library/"
+rm -rf "$scratch/library/.git"
+(
+  cd "$scratch/consumer"
+  go mod init example.invalid/es-consumer
+  go mod edit -require=github.com/stovecad/go-event-sourcing@v0.0.0 \
+    -replace=github.com/stovecad/go-event-sourcing="$scratch/library"
+  cp "$root/go.sum" .
+  cat > consumer_test.go <<'GO'
+package consumer
+import (
+  "crypto/sha1"
+  "errors"
+  "fmt"
+  "io/fs"
+  "testing"
+  es "github.com/stovecad/go-event-sourcing"
+)
+func TestPublicImport(t *testing.T) {
+  if es.NewRegistry() == nil { t.Fatal("nil registry") }
+  _ = es.Store{Registry: es.NewRegistry()}
+  _ = es.TimerWorker{ProducerContext: "consumer", OrganizationID: "tenant"}
+  _ = es.ScheduleTimerWithinTx
+  _ = (*es.TimerClaim).CompleteWithinTx
+  _ = es.Store.ClaimInboxWithinTx
+  _ = es.Store.ReadInboxWithinTx
+  _ = (*es.InboxClaim).CompleteWithinTx
+}
+func TestEmbeddedMigrations(t *testing.T) {
+  want := map[string]string{
+    "0001_init.sql": "a1df3cc913a566203714c8cc3f71082aea314fed",
+    "0002_snapshots.sql": "cb2d2eaa2cfa4ed95f87e89294b8817f30bfec2f",
+    "0003_projection_generations.sql": "e8146e112af5ca75a87c8009ab61b9252ed5156a",
+    "0004_reactors.sql": "8f3c8e0ef03bea8af2b347ff93069d6ebca5d4cc",
+    "0005_reactor_seed_scan.sql": "3245d84a9463e13afb31ad7d48e301988d92164c",
+    "0006_reactor_inflight_lease_idx.sql": "7b0c047a233657b079926ae59889e26ff46b99be",
+    "0007_reactor_seed_pass_ceiling.sql": "a08ce09e4ea2ec335fa0c6d7e73bfa5e19285c72",
+    "0008_integration_events.sql": "05cca4736dae686ae78825370e81b3c19fcd22b8",
+    "0009_durable_timers.sql": "abd41887b6131368490da58eaa5ccd0584dc6392",
+    "0010_inbox_receipts.sql": "a39b64884955cc0e307efe9558ba3a6b2c9c3e23",
+  }
+  for name, expected := range want {
+    b, err := es.MigrationSQL(name)
+    if err != nil || len(b) == 0 { t.Fatalf("%s: %v", name, err) }
+    h := sha1.New()
+    fmt.Fprintf(h, "blob %d%c", len(b), byte(0))
+    h.Write(b)
+    if fmt.Sprintf("%x", h.Sum(nil)) != expected { t.Fatalf("migration drift: %s", name) }
+    original := b[0]
+    b[0] ^= 0xff
+    again, err := es.MigrationSQL(name)
+    if err != nil || len(again) == 0 || again[0] != original { t.Fatalf("shared migration bytes: %s", name) }
+  }
+  for _, name := range []string{"../0001_init.sql", "migrations/0001_init.sql", "missing.sql"} {
+    if _, err := es.MigrationSQL(name); !errors.Is(err, fs.ErrNotExist) { t.Fatalf("unexpected error for %s: %v", name, err) }
+  }
+}
+GO
+  GOFLAGS= go mod tidy
+  go test -mod=readonly -count=1 -v ./...
+  cmp "$root/go.mod" "$scratch/library/go.mod"
+  cmp "$root/go.sum" "$scratch/library/go.sum"
+)
+locks
+migrations
+echo "ES_OSS_STANDALONE_LOCKED_BUILD_PG_RACE_CONSUMER PASS"
+ -bench '^BenchmarkObservability' -benchmem -benchtime=100ms -count=3 -timeout=3m ./observe ./estest/pgtest | tee "$scratch/obs-bench.log"
+for operation in Micro Append Replay ReactorNoDue; do
+  for mode in Baseline Disabled Enabled; do
+    awk -v name="BenchmarkObservability${operation}/${mode}-2" '
+      $1 == name {
+        if (NF != 8 || $2 !~ /^[0-9]+$/ || $2 < 1 ||
+            $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 != "ns/op" ||
+            $5 !~ /^[0-9]+$/ || $6 != "B/op" ||
+            $7 !~ /^[0-9]+$/ || $8 != "allocs/op") exit 1
+        n++
+      }
+      END { if (n != 3) exit 1 }
+    ' "$scratch/obs-bench.log"
+  done
+done
+echo "ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)"
 # Execute the public synthetic example; compilation alone is insufficient.
 example="$(go run -mod=readonly ./examples/labels)"
 printf '%s\n' "$example"

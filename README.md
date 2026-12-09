@@ -8,6 +8,8 @@ Immutable events and optimistic stream-version CAS; transaction-scoped receipts 
 
 See [Quickstart](QUICKSTART.md), [API and integration contract](API.md), [limitations](LIMITATIONS.md), and [security](SECURITY.md).
 
+Development branch: [opt-in operational observability](observe/README.md) composes existing results with a stdlib-only recorder. No automatic instrumentation, new runtime, exporter or dependency. This is not a feature of the already published v0.7.0 tag.
+
 ## Installation
 
 From your application's Go module, install the published release:
