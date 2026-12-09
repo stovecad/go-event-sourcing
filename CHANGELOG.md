@@ -11,7 +11,7 @@ Durable Timers & Scheduled Commands; not published yet.
 
 ### Compatibility and safety
 
-- Legacy APIs and dependencies unchanged; actual pinned v0.3.0 and v0.4.0 consumers exercised on expanded schema. Old writers omit timers. Last-mutation completion fence, full rollback on any error, original authorized receipt recovery, no repair or substituted acknowledgment. Preserve all identities/history/obligations on binary rollback; reverse DDL only empty, never activated under migration and exclusive locks.
+- Legacy APIs and dependencies unchanged; actual pinned v0.3.0 integration-event compatibility probe and v0.4.0 expanded-0009 upgrade probe passed. Old writers omit timers. Last-mutation completion fence, full rollback on any error, original authorized receipt recovery, no repair or substituted acknowledgment. Preserve all identities/history/obligations on binary rollback; reverse DDL only empty, never activated under migration and exclusive locks.
 - Actual [functional master PG16/race CI](https://github.com/stovecad/go-event-sourcing/actions/runs/48219224190) passed. Synthetic lost ACK and controlled SQL clock sample do not establish real network-fault or host-clock-reversal behavior. No scheduler service, Process Manager State, Inbox, Saga, transport, external exactly-once or production claim. See [release notes](RELEASE_NOTES_v0.5.0.md) and [0009 upgrade/rollback](DURABLE_TIMERS_UPGRADE.md). Final release qualification and publication remain separate.
 
 ## v0.4.0 — 2026-12-09
