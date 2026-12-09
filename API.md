@@ -8,6 +8,8 @@
 | Domain commands | NewAggregateRoot, AddPartial, TypedAggregateReducer, Record, PendingEvents | Non-concurrent root; pure domain reducers and deep clone |
 | Rehydrate | ReplayAggregatePageBudgetedWithinTx, RestoreAggregateBudgetedWithinTx | Private state until complete; caller owns read transaction |
 | Authoritative append | AppendAggregatePendingWithinTx, Store.AppendWithinTx, InsertReceiptWithinTx | Caller owns authorization, CAS, transaction and receipt policy |
+| Incoming messages (opt-in) | Store.ClaimInboxWithinTx, InboxClaim.CompleteWithinTx, Store.ReadInboxWithinTx | Claim before effects; caller-owned bounded READ COMMITTED tx, original receipt, rollback and physical COMMIT |
+| Process state (recipe) | Existing typed aggregate, Store, Receipt and Durable Timers APIs | Application-owned process state/fence/authorization; no new process store |
 | Postcommit | AcceptCommitted, SaveAggregateSnapshotWithinTx | Actual successful physical commit first; snapshot in separate tx |
 | Projection | ProjectStreamPage, SweepPendingPage, CatchUpProjectionPages | Explicit scope and bounded policies; domain read model |
 | Rebuild | ProjectionReplayController.Run, ProjectionGenerationStore.ActivateWithinTx | Separate generation; explicit guarded activation |
@@ -38,6 +40,7 @@ The external-package test exercises typed registration, upcast replay, independe
 - `0007_reactor_seed_pass_ceiling.sql` (see [reactor seeding upgrade](REACTOR_SEED_UPGRADE.md))
 - `0008_integration_events.sql` (required for opt-in integration mapping)
 - `0009_durable_timers.sql` (required before any valid timer API, including an empty claim; see [upgrade and rollback](DURABLE_TIMERS_UPGRADE.md))
+- `0010_inbox_receipts.sql` (required before Inbox operations; see [Inbox upgrade and rollback](DURABLE_INBOX_UPGRADE.md))
 
 Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be modified by the caller without affecting subsequent calls. No migration is executed, no connection is opened, and no migration ledger is maintained by the library. Keep ordered migrations, transaction boundaries and checksums in your application-controlled tooling.
 
@@ -103,4 +106,65 @@ Follow the [migration 0008 upgrade and rollback checklist](INTEGRATION_EVENTS_UP
 
 ## Durable timers (opt-in v0.5.0 API)
 
-See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; the v0.5.0 candidate adds 0009. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
+See [Durable Timers](DURABLE_TIMERS.md) for the caller-owned transaction, exact generation/lease fence, command receipt recovery and migration 0009 contract. The published v0.4.0 module has eight migrations; published v0.5.0 adds 0009; v0.6.0 preserves its bytes. See the [migration 0009 upgrade and rollback guide](DURABLE_TIMERS_UPGRADE.md).
+
+## Process Manager State (application recipe)
+
+The [Process Manager State](PROCESS_MANAGER_STATE.md) contract and
+[reservation example](examples/process-manager/README.md) use existing
+public typed aggregate, bounded replay, CAS, command Receipt, integration
+intents and timer APIs. One process is an ordinary versioned stream; no
+separate state store or runtime. Fresh authority and canonical process fence
+precede receipt lookup, stream CAS and timer operations. Duplicate commands
+resolve original historical receipts, not latest state; replay does not emit
+effects or schedule timers. The example uses 0008/0009; Inbox is a separate
+opt-in incoming-message boundary, not the command receipt.
+
+## Durable Inbox (opt-in v0.6.0 API)
+
+```go
+type InboxKey struct {
+    OrganizationID, Consumer, Source, MessageID string
+}
+type InboxFingerprint struct {
+    Version int
+    Digest [32]byte
+}
+type InboxReceipt struct {
+    Key InboxKey
+    Fingerprint InboxFingerprint
+    Outcome json.RawMessage
+}
+func (Store) ClaimInboxWithinTx(ctx context.Context, tx pgx.Tx, key InboxKey, fingerprint InboxFingerprint) (*InboxClaim, *InboxReceipt, error)
+func (*InboxClaim) CompleteWithinTx(ctx context.Context, outcome json.RawMessage) error
+func (Store) ReadInboxWithinTx(ctx context.Context, tx pgx.Tx, key InboxKey, fingerprint InboxFingerprint) (*InboxReceipt, error)
+```
+
+Apply [0010](DURABLE_INBOX_UPGRADE.md) first. Trust the physical namespace
+and authorized organization/consumer/source/message identity (1–128 UTF-8
+bytes each, no NUL). Fingerprint version is positive int32; digest is a
+nonzero caller-computed canonical SHA-256. Match exact version and digest.
+Outcome is valid UTF-8 JSON, 1–65,536 bytes, preserved byte-for-byte.
+Claim returns exactly one non-nil claim or original receipt on success;
+a duplicate must skip the handler. The private claim captures the caller's
+transaction; Complete stages the outcome once. Read returns nil on absence,
+not proof of rollback. ErrInboxConflict means fingerprint mismatch;
+ErrInboxInconsistent means corrupt/incomplete/missing-after-collision or
+unavailable completion; ErrInvalidEvent means invalid arguments, deadline
+or isolation. Context and SQL errors propagate. Errors return no claim/result.
+
+Authorize first; require bounded READ COMMITTED, fixed trusted schema and
+finite timeouts. One key per physical transaction, no savepoints/direct
+Inbox DML or nested processing. Claim before effects, then use existing
+process/stream locks, Store/CAS, command Receipt, outbox/intents/timers and
+caller writes in the same tx. Complete Inbox before any existing final
+timer/reactor fence; physical COMMIT immediately after the final mutation.
+Roll back the entire tx on every error even after Complete or healthy SQL.
+The deferred constraint rejects unfinished claim COMMIT, not application
+business failure. No hidden COMMIT or callback. Acknowledge only after
+confirmed durable COMMIT. Discard provisional state after unknown COMMIT,
+reauthorize in a fresh authoritative transaction, reconcile exact original
+receipt; absence in flight is not proof of rollback. Retry same key and
+fingerprint through Claim before effects. Retain all identities/outcomes;
+no automatic purge, lease, worker or external exactly-once. See
+[Durable Inbox](DURABLE_INBOX.md) for the full contract.

@@ -14,3 +14,5 @@ go test -race -count=1 -v ./examples/process-manager
 ```
 
 The example-local transaction helpers are not a production authorization system or new public API. Supply fresh trusted authority, canonical schema routing and deadlines; keep the exact lock order and rollback on every error. Never use a shared or production database for these tests.
+
+This recipe is included in v0.6.0 and uses the previously published v0.5.0 public runtime APIs, including 0008/0009. Its real PG tests use the v0.6.0 pgtest fixture (all ten migrations). The example does not handle incoming messages through Inbox; see [Durable Inbox](../../DURABLE_INBOX.md) and [0010 upgrade/rollback](../../DURABLE_INBOX_UPGRADE.md) for that separate opt-in boundary.

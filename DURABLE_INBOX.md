@@ -3,7 +3,7 @@
 Inbox is a caller-owned transaction primitive, not a transport, worker or
 workflow engine. The Store still owns persistence only. Command Receipt keeps
 its existing aggregate/command identity and API. Inbox adds one relation for
-incoming-message identity; migration 0010 must be installed by the caller.
+incoming-message identity; migration 0010 must be installed by the caller. Introduced in v0.6.0; see [migration 0010 upgrade and rollback](DURABLE_INBOX_UPGRADE.md).
 
 ## Identity and authorization
 

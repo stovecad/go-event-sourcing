@@ -7,7 +7,7 @@ in the required integration-test lane. See the disposable Docker setup in
 Never point this helper at a production/shared instance. Missing PG_URL
 skips only outside the required lane. Invalid/unsafe configuration fails.
 
-Import the fixture from your application's test package (introduced in v0.3.0; this guide describes the v0.5.0 candidate):
+Import the fixture from your application's test package (introduced in v0.3.0; this guide describes v0.6.0):
 
 ```go
 package integration_test
@@ -40,7 +40,7 @@ schema. The role must be able to create and remove its own fixture schema.
 Use a process-wide test timeout; never reuse the disposable password for
 a shared or production service.
 
-The v0.5.0 candidate fixture applies the exact nine embedded migrations in a random owned
+The v0.6.0 fixture applies the exact ten embedded migrations in a random owned
 schema. This test-only DDL is not a production migration runner. No migration tracking,
 replay/dispatch/persistence wrapper or provider is supplied. The pool is fixture-owned (max 4
 connections plus one independent setup/cleanup connection per fixture).
@@ -55,7 +55,7 @@ uses one 8s wait/DDL context (3s maximum Close wait), plus bounded rollback
 and connection close (2s each). Timeout is NOT cancellation of Close.
 A blocked Close goroutine may remain until the borrower releases. Test
 fails with safe schema ID and retains schema; discard dedicated database
-after process exit if cleanup failed. Only known tables are removed in
+after process exit if cleanup failed. Only known tables and the exact schema-local Inbox completion function are removed in
 reverse dependency order under marker/role and tagged-session checks,
 RESTRICT in one transaction; unknown objects roll back teardown. No
 backend termination or privilege elevation. Setup marker is independent
@@ -76,4 +76,4 @@ network fault injection or production deployment guarantee.
 
 The repository's full required qualification (`scripts/qualify.sh`) additionally builds an isolated consumer pinned to public v0.3.0 from verified cached module bytes, then passes its executable to the BC02 upgrade test. A direct optional local PG run without `ES_BC02_LEGACY_BIN` exercises the legacy method but reports the pinned binary check NOT_RUN; the required repository BC02 lane fails if it is absent. The CI acquisition step fetches the exact pin before offline qualification. Ordinary external application tests using pgtest.Open(t) do not run the repository-only BC02 compatibility probe and do not need ES_BC02_LEGACY_BIN. The published v0.3.0 fixture applies seven migrations; use its tagged guide when pinned to that release.
 
-The published v0.4.0 fixture applies eight migrations. The v0.5.0 candidate fixture includes migration 0009 and cleans up its independent timer table. The repository qualification builds a separate pinned v0.4.0 consumer in addition to the existing v0.3.0 probe; external pgtest.Open(t) tests need neither executable.
+The published v0.4.0 fixture applies eight migrations. The published v0.5.0 fixture applies nine including 0009; v0.6.0 adds 0010 and cleans up its Inbox table/owned trigger and function with RESTRICT. Inbox real-PG tests cover concurrent resolution, incomplete COMMIT, corruption, exact receipt outcomes and migration reverse. Actual network loss NOT_RUN. The repository qualification builds a separate pinned v0.4.0 consumer in addition to the existing v0.3.0 probe; external pgtest.Open(t) tests need neither executable.
