@@ -91,6 +91,27 @@ SKIPS
 LC_ALL=C awk '/^[[:space:]]*--- SKIP: / { print $3 }' "$scratch/pg-race.log" | LC_ALL=C sort > "$scratch/actual-skips"
 diff -u "$scratch/expected-skips" "$scratch/actual-skips"
 echo "ES_OSS_EXACT_OPTIONAL_SKIPS_4_OF_4 PASS"
+
+# ES-OBS-01: bounded non-race measurements on this same trusted PG fixture.
+# All three modes use equal work; require three actual rows per subbenchmark.
+echo "ES_OBS_01_BENCH_ENV GOMAXPROCS=2"
+go version
+GOMAXPROCS=2 go test -mod=readonly -p 1 -run '^$' -bench '^BenchmarkObservability' -benchmem -benchtime=100ms -count=3 -timeout=3m ./observe ./estest/pgtest | tee "$scratch/obs-bench.log"
+for operation in Micro Append Replay ReactorNoDue; do
+  for mode in Baseline Disabled Enabled; do
+    awk -v name="BenchmarkObservability${operation}/${mode}-2" '
+      $1 == name {
+        if (NF != 8 || $2 !~ /^[0-9]+$/ || $2 < 1 ||
+            $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 != "ns/op" ||
+            $5 !~ /^[0-9]+$/ || $6 != "B/op" ||
+            $7 !~ /^[0-9]+$/ || $8 != "allocs/op") exit 1
+        n++
+      }
+      END { if (n != 3) exit 1 }
+    ' "$scratch/obs-bench.log"
+  done
+done
+echo "ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)"
 # Execute the public synthetic example; compilation alone is insufficient.
 example="$(go run -mod=readonly ./examples/labels)"
 printf '%s\n' "$example"
