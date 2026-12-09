@@ -58,7 +58,7 @@ func bc01SQLState(err error, code string) bool {
 	return errors.As(err, &pg) && pg.Code == code
 }
 
-// Qualify the exact existing eight migrations, relation-local keys and
+// Qualify the exact existing nine migrations, relation-local keys and
 // locks using two independently owned pgtest schemas in one database.
 func TestBC01StoreMigrationScope(t *testing.T) {
 	a, b := pgtest.Open(t), pgtest.Open(t)
@@ -69,7 +69,7 @@ func TestBC01StoreMigrationScope(t *testing.T) {
 		t.Fatal("same schema")
 	}
 	ra, rb := readConn(t, c, a), readConn(t, c, b)
-	tables := []string{"es_stream_heads", "es_stored_events", "es_receipts", "es_outbox", "es_checkpoints", "es_snapshots", "es_projection_active_generations", "es_reactor_deliveries", "es_reactor_seed_cursors", "es_integration_events"}
+	tables := []string{"es_stream_heads", "es_stored_events", "es_receipts", "es_outbox", "es_checkpoints", "es_snapshots", "es_projection_active_generations", "es_reactor_deliveries", "es_reactor_seed_cursors", "es_integration_events", "es_timers"}
 	for _, table := range tables {
 		var oa, ob uint32
 		if err := ra.QueryRow(c, "SELECT to_regclass($1)::oid,to_regclass($2)::oid", pgx.Identifier{sa, table}.Sanitize(), pgx.Identifier{sb, table}.Sanitize()).Scan(&oa, &ob); err != nil || oa == 0 || ob == 0 || oa == ob {

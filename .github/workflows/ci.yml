@@ -79,6 +79,11 @@ jobs:
             go mod download -json github.com/stovecad/go-event-sourcing@v0.3.0 > pin.json
             python3 -c 'import json; x=json.load(open("pin.json")); assert x["Path"]=="github.com/stovecad/go-event-sourcing" and x["Version"]=="v0.3.0" and x["Sum"]=="h1:vsTj+CsUQ85+BBwFpXfyIltwJxcb7qjv70zAnoSYY1Y=" and x["GoModSum"]=="h1:Dc4EerMEMgVNhLilvOlP/mvjBjpU9Ib6y/+KemPlRDo=" and not x.get("Error")'
           )
+          (
+            cd "$legacy"
+            go mod download -json github.com/stovecad/go-event-sourcing@v0.4.0 > pin040.json
+            python3 -c 'import json; x=json.load(open("pin040.json")); assert x["Path"]=="github.com/stovecad/go-event-sourcing" and x["Version"]=="v0.4.0" and x["Sum"]=="h1:IjIZYSygqLO/M7J8E2Y/Jx64FehZw+4PY/cDpQI+7EE=" and x["GoModSum"]=="h1:Dc4EerMEMgVNhLilvOlP/mvjBjpU9Ib6y/+KemPlRDo=" and not x.get("Error")'
+          )
           git diff --exit-code -- go.mod go.sum
       - name: Standalone qualification (unit, real PG16/race, CLI, migration and consumer)
         env:

@@ -114,12 +114,13 @@ func (f *fixture) migrate(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+f.schema+", pg_catalog"); err != nil {
 		return err
 	}
-	// Explicit fixture-only migration runner, all eight exact embedded SQL files
+	// Explicit fixture-only migration runner, all nine exact embedded SQL files
 	// in order. Real applications own durable migration version tracking.
 	for _, name := range []string{
 		"0001_init.sql", "0002_snapshots.sql", "0003_projection_generations.sql",
 		"0004_reactors.sql", "0005_reactor_seed_scan.sql", "0006_reactor_inflight_lease_idx.sql",
 		"0007_reactor_seed_pass_ceiling.sql", "0008_integration_events.sql",
+		"0009_durable_timers.sql",
 	} {
 		sql, err := es.MigrationSQL(name)
 		if err != nil {
@@ -141,7 +142,7 @@ func (f *fixture) drop(ctx context.Context) error {
 	// Explicit qualified fixture tables only; RESTRICT prevents deleting
 	// unrelated dependent objects. Never DROP CASCADE or truncate public.
 	tables := []string{
-		"es_integration_events", "es_reactor_deliveries", "es_reactor_seed_cursors", "es_snapshots",
+		"es_timers", "es_integration_events", "es_reactor_deliveries", "es_reactor_seed_cursors", "es_snapshots",
 		"es_projection_active_generations", "es_checkpoints", "es_receipts",
 		"es_outbox", "es_stored_events", "es_stream_heads",
 	}

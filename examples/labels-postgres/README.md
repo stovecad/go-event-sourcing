@@ -114,3 +114,5 @@ blindly. The example uses only trusted fixed synthetic IDs; it does not
 deliver an outbox message, promise exactly-once effects or implement a
 general-purpose command bus. See [API](../../API.md) and
 [limitations](../../LIMITATIONS.md).
+
+On the Durable Timers development candidate, the same fixture also applies additive 0009; the published v0.4.0 tagged example applies eight.

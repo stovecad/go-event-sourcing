@@ -75,3 +75,5 @@ intent port records requests, not provider execution. No exactly-once,
 network fault injection or production deployment guarantee.
 
 The repository's full required qualification (`scripts/qualify.sh`) additionally builds an isolated consumer pinned to public v0.3.0 from verified cached module bytes, then passes its executable to the BC02 upgrade test. A direct optional local PG run without `ES_BC02_LEGACY_BIN` exercises the legacy method but reports the pinned binary check NOT_RUN; the required repository BC02 lane fails if it is absent. The CI acquisition step fetches the exact pin before offline qualification. Ordinary external application tests using pgtest.Open(t) do not run the repository-only BC02 compatibility probe and do not need ES_BC02_LEGACY_BIN. The published v0.3.0 fixture applies seven migrations; use its tagged guide when pinned to that release.
+
+On development master/candidate with Durable Timers, the fixture also applies migration 0009 and cleans up its independent table. The repository qualification builds a separate pinned v0.4.0 consumer in addition to the existing v0.3.0 probe; external pgtest.Open(t) tests need neither executable.
