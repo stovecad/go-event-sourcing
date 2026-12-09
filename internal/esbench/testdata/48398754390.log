@@ -1,0 +1,51 @@
+2026-12-09T20:36:17.3137554Z ES_OBS_01_BENCH_ENV GOMAXPROCS=2
+2026-12-09T20:36:17.3160115Z go version go1.27.4 linux/amd64
+2026-12-09T20:36:17.7177345Z goos: linux
+2026-12-09T20:36:17.7177954Z goarch: amd64
+2026-12-09T20:36:17.7178525Z pkg: github.com/stovecad/go-event-sourcing/observe
+2026-12-09T20:36:17.7179179Z cpu: Intel(R) Xeon(R) 6975P-C
+2026-12-09T20:36:17.9292472Z BenchmarkObservabilityMicro/Baseline-2         	133954322	         0.8950 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.1412670Z BenchmarkObservabilityMicro/Baseline-2         	129901419	         0.9033 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.3544848Z BenchmarkObservabilityMicro/Baseline-2         	134690097	         0.9031 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.4827673Z BenchmarkObservabilityMicro/Disabled-2         	17415184	         6.878 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.6108394Z BenchmarkObservabilityMicro/Disabled-2         	17491206	         6.858 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.7374992Z BenchmarkObservabilityMicro/Disabled-2         	17198383	         6.876 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:18.9572476Z BenchmarkObservabilityMicro/Enabled-2          	 1228651	        97.70 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:19.1777645Z BenchmarkObservabilityMicro/Enabled-2          	 1229156	        98.06 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:19.3973596Z BenchmarkObservabilityMicro/Enabled-2          	 1223079	        97.73 ns/op	       0 B/op	       0 allocs/op
+2026-12-09T20:36:19.3974109Z PASS
+2026-12-09T20:36:19.3977707Z ok  	github.com/stovecad/go-event-sourcing/observe	1.682s
+2026-12-09T20:36:19.4572574Z goos: linux
+2026-12-09T20:36:19.4572813Z goarch: amd64
+2026-12-09T20:36:19.4573138Z pkg: github.com/stovecad/go-event-sourcing/estest/pgtest
+2026-12-09T20:36:19.4573496Z cpu: Intel(R) Xeon(R) 6975P-C
+2026-12-09T20:36:19.6927849Z BenchmarkObservabilityAppend/Baseline-2         	     157	    730457 ns/op	    5412 B/op	      99 allocs/op
+2026-12-09T20:36:19.9688820Z BenchmarkObservabilityAppend/Baseline-2         	     150	    729654 ns/op	    5414 B/op	      99 allocs/op
+2026-12-09T20:36:20.2453063Z BenchmarkObservabilityAppend/Baseline-2         	     153	    734771 ns/op	    5413 B/op	      99 allocs/op
+2026-12-09T20:36:20.5547454Z BenchmarkObservabilityAppend/Disabled-2         	     202	    741372 ns/op	    5407 B/op	      99 allocs/op
+2026-12-09T20:36:20.8417563Z BenchmarkObservabilityAppend/Disabled-2         	     168	    725090 ns/op	    5406 B/op	      99 allocs/op
+2026-12-09T20:36:21.1454599Z BenchmarkObservabilityAppend/Disabled-2         	     180	    739980 ns/op	    5398 B/op	      99 allocs/op
+2026-12-09T20:36:21.4245869Z BenchmarkObservabilityAppend/Enabled-2          	     154	    726494 ns/op	    5412 B/op	      99 allocs/op
+2026-12-09T20:36:21.7075329Z BenchmarkObservabilityAppend/Enabled-2          	     150	    753901 ns/op	    5408 B/op	      99 allocs/op
+2026-12-09T20:36:21.9874308Z BenchmarkObservabilityAppend/Enabled-2          	     154	    739975 ns/op	    5407 B/op	      99 allocs/op
+2026-12-09T20:36:22.3529768Z BenchmarkObservabilityReplay/Baseline-2         	     691	    296737 ns/op	   14891 B/op	     188 allocs/op
+2026-12-09T20:36:22.8110484Z BenchmarkObservabilityReplay/Baseline-2         	     672	    236399 ns/op	   14899 B/op	     188 allocs/op
+2026-12-09T20:36:23.1333878Z BenchmarkObservabilityReplay/Baseline-2         	     705	    226776 ns/op	   14894 B/op	     188 allocs/op
+2026-12-09T20:36:23.4261590Z BenchmarkObservabilityReplay/Disabled-2         	     360	    314914 ns/op	   14903 B/op	     188 allocs/op
+2026-12-09T20:36:23.7391746Z BenchmarkObservabilityReplay/Disabled-2         	     711	    214705 ns/op	   14894 B/op	     188 allocs/op
+2026-12-09T20:36:24.0146101Z BenchmarkObservabilityReplay/Disabled-2         	     568	    190279 ns/op	   14893 B/op	     188 allocs/op
+2026-12-09T20:36:24.3821701Z BenchmarkObservabilityReplay/Enabled-2          	     710	    293521 ns/op	   14894 B/op	     188 allocs/op
+2026-12-09T20:36:24.6723433Z BenchmarkObservabilityReplay/Enabled-2          	     409	    256288 ns/op	   14898 B/op	     188 allocs/op
+2026-12-09T20:36:25.2731384Z BenchmarkObservabilityReplay/Enabled-2          	     579	    234417 ns/op	   14896 B/op	     188 allocs/op
+2026-12-09T20:36:25.5412089Z BenchmarkObservabilityReactorNoDue/Baseline-2   	     333	    334692 ns/op	    2203 B/op	      39 allocs/op
+2026-12-09T20:36:25.8049373Z BenchmarkObservabilityReactorNoDue/Baseline-2   	     321	    325666 ns/op	    2205 B/op	      39 allocs/op
+2026-12-09T20:36:26.0869450Z BenchmarkObservabilityReactorNoDue/Baseline-2   	     387	    329793 ns/op	    2199 B/op	      39 allocs/op
+2026-12-09T20:36:26.3532989Z BenchmarkObservabilityReactorNoDue/Disabled-2   	     327	    334997 ns/op	    2204 B/op	      39 allocs/op
+2026-12-09T20:36:26.6420670Z BenchmarkObservabilityReactorNoDue/Disabled-2   	     429	    320962 ns/op	    2196 B/op	      39 allocs/op
+2026-12-09T20:36:26.9049009Z BenchmarkObservabilityReactorNoDue/Disabled-2   	     326	    328713 ns/op	    2204 B/op	      39 allocs/op
+2026-12-09T20:36:27.1659755Z BenchmarkObservabilityReactorNoDue/Enabled-2    	     322	    323487 ns/op	    2205 B/op	      39 allocs/op
+2026-12-09T20:36:27.4293761Z BenchmarkObservabilityReactorNoDue/Enabled-2    	     332	    325037 ns/op	    2203 B/op	      39 allocs/op
+2026-12-09T20:36:27.7010384Z BenchmarkObservabilityReactorNoDue/Enabled-2    	     303	    335856 ns/op	    2199 B/op	      39 allocs/op
+2026-12-09T20:36:27.7011017Z PASS
+2026-12-09T20:36:27.7011448Z ok  	github.com/stovecad/go-event-sourcing/estest/pgtest	8.297s
+2026-12-09T20:36:27.7232685Z ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)
