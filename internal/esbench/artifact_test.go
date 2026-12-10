@@ -133,7 +133,11 @@ func TestFullLogBoundary(t *testing.T) {
 	l, m := synthetic(t)
 	m.EvidenceKind = "full_job"
 	stamp := "2026-12-09T20:00:00.123Z "
+	sha := strings.Repeat("a", 40)
+	m.SourceCommit = str(sha)
 	var b strings.Builder
+	b.WriteString(stamp + "[command]/usr/bin/git log -1 --format=%H\n" + stamp + sha + "\n")
+	b.WriteString(stamp + "\x1b[36;1mgit rev-parse HEAD\x1b[0m\n" + stamp + "##[endgroup]\n" + stamp + "go version go1.27.4 linux/amd64\n" + stamp + sha + "\n")
 	b.WriteString(stamp + "echo ES_OBS_01_BENCH_ENV GOMAXPROCS=2\n")
 	b.WriteString(stamp + "ES_OBS_01_BENCH_ENV GOMAXPROCS=2\n" + stamp + "go version go1.27.4 linux/amd64\n" + stamp + "cpu: Intel Test\n" + stamp + "pkg: " + module + "/observe\n")
 	for i, line := range strings.Split(strings.TrimSpace(string(l)), "\n") {
@@ -143,19 +147,66 @@ func TestFullLogBoundary(t *testing.T) {
 		b.WriteString(stamp + line + "\n")
 	}
 	body := b.String()
-	end := stamp + "ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)\n"
-	if r := imported(t, []byte(body+end), m); r.Status != "complete" || r.Groups[0].Samples[0].Timestamp == nil {
+	end := stamp + benchEnd + "\n"
+	success := stamp + standaloneEnd + "\n"
+	locks := stamp + locksStart + "\n" + stamp + "\x1b[36;1mgit diff --exit-code -- go.mod go.sum\x1b[0m\n" + stamp + "##[endgroup]\n"
+	pg := stamp + " 2026-12-09 20:00:00.000 UTC [1] LOG:  starting PostgreSQL 16.16 (Debian) on x86_64\n"
+	cleanup := stamp + cleanupEnd + "\n"
+	tail := success + locks + pg + cleanup
+	whole := body + end + tail
+	if r := imported(t, []byte(whole), m); r.Status != "complete" || r.Groups[0].Samples[0].Timestamp == nil || r.Observed["pg_version"] == nil || *r.Observed["pg_version"] != "16.16" {
 		t.Fatal(r.Status)
 	}
-	if r := imported(t, []byte(body), m); r.Status != "incomplete" {
-		t.Fatal(r.Status)
+	for _, prefix := range []string{body, body + end, body + end + success, body + end + success + locks + pg, strings.TrimSuffix(whole, "\n")} {
+		if r := imported(t, []byte(prefix), m); r.Status != "incomplete" {
+			t.Fatal("truncated full log", r.Status)
+		}
 	}
-	if _, e := Import([]byte(body+end+body+end), encode(t, m)); e == nil {
-		t.Fatal("mixed blocks")
+	for _, malformed := range []string{body + end + body + end, body + end + locks + success + cleanup, body + end + success + success + locks + cleanup, body + end + success + locks + locks + cleanup, whole + cleanup, body + end + "echo " + standaloneEnd + "\n" + locks + cleanup} {
+		if _, e := Import([]byte(malformed), encode(t, m)); e == nil {
+			t.Fatal("duplicate/misordered/echoed terminal evidence accepted")
+		}
 	}
-	m.Environment["cpu_model"] = str("AMD Test")
-	if _, e := Import([]byte(body+end), encode(t, m)); e == nil {
-		t.Fatal("contradiction")
+	for _, claim := range []string{"complete", "incomplete", "not_run", "failed"} {
+		m.RecordedStatus = claim
+		m.ExitCode = nil
+		if claim == "complete" {
+			m.ExitCode = intp(0)
+		}
+		for _, failure := range []string{"##[error]Process completed with exit code 1.", "--- FAIL: TestX", "FAIL", "WARNING: DATA RACE"} {
+			if _, e := Import([]byte(body+end+stamp+failure+"\n"), encode(t, m)); e == nil {
+				t.Fatal("observed failure downgraded", claim, failure)
+			}
+		}
+	}
+	m.RecordedStatus, m.ExitCode = "complete", intp(0)
+	for _, kv := range [][2]string{{"cpu_model", "AMD Test"}, {"pg_version", "15.0"}, {"race", "true"}} {
+		old := m.Environment[kv[0]]
+		m.Environment[kv[0]] = str(kv[1])
+		if _, e := Import([]byte(whole), encode(t, m)); e == nil {
+			t.Fatal("contradictory metadata", kv[0])
+		}
+		m.Environment[kv[0]] = old
+	}
+	m.SourceCommit = str(strings.Repeat("b", 40))
+	if _, e := Import([]byte(whole), encode(t, m)); e == nil {
+		t.Fatal("contradictory checkout")
+	}
+	m.SourceCommit = nil
+	m.Environment["pg_version"] = nil
+	m.Environment["race"] = nil
+	r := imported(t, []byte(whole), m)
+	if r.Status != "complete" || r.Manifest.SourceCommit != nil || r.Manifest.Environment["pg_version"] != nil || r.Environment["pg_version"] == nil || r.Environment["race"] != nil {
+		t.Fatal("declared/observed or unknown metadata conflated")
+	}
+	for _, conflict := range []string{strings.Replace(whole, stamp+sha+"\n"+stamp+"echo ", stamp+strings.Repeat("b", 40)+"\n"+stamp+"echo ", 1), body + end + success + locks + pg + strings.Replace(pg, "16.16", "15.0", 1) + cleanup} {
+		if _, e := Import([]byte(conflict), encode(t, m)); e == nil {
+			t.Fatal("conflicting observations")
+		}
+	}
+	m.EvidenceKind = "extracted"
+	if r := imported(t, l, m); r.Status != "complete" {
+		t.Fatal("extracted semantics changed")
 	}
 }
 func TestStrictJSON(t *testing.T) {

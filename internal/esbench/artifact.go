@@ -146,7 +146,7 @@ func validEnv(e Environment) bool {
 				return false
 			}
 		case "race":
-			if *v != "true" && *v != "false" {
+			if *v != "false" {
 				return false
 			}
 		case "fixture_revision", "migration_revision", "pg_settings":
@@ -374,7 +374,7 @@ func mergeEnvironment(m Environment, observed Environment) (Environment, []strin
 	absent := []string{}
 	for _, k := range envKeys {
 		a, b := m[k], observed[k]
-		if b != nil && !has([]string{"go_version", "goos", "goarch", "cpu_model", "gomaxprocs"}, k) {
+		if b != nil && !has([]string{"go_version", "goos", "goarch", "cpu_model", "gomaxprocs", "pg_version"}, k) {
 			return nil, nil, invalid
 		}
 		if k == "cpu_model" {
@@ -471,6 +471,9 @@ func recompute(r *Result) error {
 	if validateManifest(r.Manifest) != nil || !sha64.MatchString(r.InputSHA256) || r.Schema != "esbench.result" || r.Version != 1 || r.Profile != profile || r.Scope != "whole_benchmark" || r.Kind != "benchmark_aggregate" || r.Module != module || len(r.Groups) != 4 {
 		return invalid
 	}
+	if r.Manifest.EvidenceKind != "full_job" && r.Observed["pg_version"] != nil {
+		return invalid
+	}
 	e, miss, err := mergeEnvironment(r.Manifest.Environment, r.Observed)
 	if err != nil {
 		return err
@@ -550,6 +553,103 @@ func setObserved(e Environment, k, v string) error {
 	return nil
 }
 
+const benchEnd = "ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)"
+const standaloneEnd = "ES_OSS_STANDALONE_LOCKED_BUILD_PG_RACE_CONSUMER PASS"
+const locksStart = "##[group]Run git diff --exit-code -- go.mod go.sum"
+const cleanupEnd = "Cleaning up orphan processes"
+
+var pgStartupRE = regexp.MustCompile(`^(?:waiting for server to start\.\.\.\.)?[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+ UTC \[[0-9]+\] LOG:\s+starting PostgreSQL ([0-9]+(?:\.[0-9]+)+) \(`)
+
+func actualFailure(s string) bool {
+	return s == "FAIL" || strings.HasPrefix(s, "FAIL\t") || strings.HasPrefix(s, "FAIL ") ||
+		strings.HasPrefix(s, "--- FAIL:") || strings.HasPrefix(s, "##[error]") ||
+		s == "WARNING: DATA RACE" || s == "DATA RACE"
+}
+
+// fullJobEvidence recognizes the emitted boundaries of the existing GitHub job,
+// not a generic CI format or an authentication mechanism.
+type fullJobEvidence struct {
+	phase         int
+	checkoutNext  bool
+	revParseGroup bool
+	revParseReady bool
+	checkout      *string
+}
+
+func (f *fullJobEvidence) observe(s string, benchEnded bool, r *Result) error {
+	// An Actions command and its immediate output establish one checkout
+	// observation. The preflight rev-parse is printed in a shell group; its
+	// output follows the group's end, not the ANSI-colored command echo.
+	if f.checkoutNext {
+		f.checkoutNext = false
+		if !sha40.MatchString(s) {
+			return invalid
+		}
+		if err := f.recordCheckout(s, r.Manifest.SourceCommit); err != nil {
+			return err
+		}
+	}
+	if s == "[command]/usr/bin/git log -1 --format=%H" || s == "##[command]/usr/bin/git log -1 --format=%H" {
+		f.checkoutNext = true
+	}
+	if s == "\x1b[36;1mgit rev-parse HEAD\x1b[0m" {
+		f.revParseGroup = true
+	}
+	if s == "##[endgroup]" && f.revParseGroup {
+		f.revParseGroup = false
+		f.revParseReady = true
+	} else if f.revParseReady {
+		switch {
+		case sha40.MatchString(s):
+			f.revParseReady = false
+			if err := f.recordCheckout(s, r.Manifest.SourceCommit); err != nil {
+				return err
+			}
+		case strings.HasPrefix(s, "##[group]"):
+			f.revParseReady = false
+		}
+	}
+	if m := pgStartupRE.FindStringSubmatch(s); m != nil {
+		if err := setObserved(r.Observed, "pg_version", m[1]); err != nil {
+			return err
+		}
+	}
+	switch s {
+	case standaloneEnd:
+		if !benchEnded || f.phase != 0 {
+			return invalid
+		}
+		f.phase = 1
+	case locksStart:
+		if f.phase != 1 {
+			return invalid
+		}
+		f.phase = 2
+	case "##[endgroup]":
+		if f.phase == 2 {
+			f.phase = 3
+		}
+	case cleanupEnd:
+		if f.phase != 3 {
+			return invalid
+		}
+		f.phase = 4
+	default:
+		if f.phase == 4 && s != "" && !strings.HasPrefix(s, "##[warning]") {
+			return invalid
+		}
+	}
+	return nil
+}
+
+func (f *fullJobEvidence) recordCheckout(value string, declared *string) error {
+	if (f.checkout != nil && *f.checkout != value) || (declared != nil && *declared != value) {
+		return invalid
+	}
+	f.checkout = str(value)
+	return nil
+}
+
 // Import parses one bounded recorded run. The manifest is an assertion, never authentication.
 func Import(log, manifest []byte) (Result, error) {
 	var m Manifest
@@ -562,8 +662,19 @@ func Import(log, manifest []byte) (Result, error) {
 	pkg := ""
 	lastGroup := -1
 	lastMode := -1
+	var full fullJobEvidence
 	for i, raw := range strings.Split(string(log), "\n") {
 		s := stripTimestamp(raw)
+		if actualFailure(s) {
+			// A recorded error is invalid evidence regardless of a manifest's
+			// claim of complete, incomplete, failed or not_run.
+			return Result{}, invalid
+		}
+		if m.EvidenceKind == "full_job" {
+			if err := full.observe(s, ends == 1, &r); err != nil {
+				return Result{}, err
+			}
+		}
 		if s == "ES_OBS_01_BENCH_ENV GOMAXPROCS=2" {
 			starts++
 			if starts > 1 || ends > 0 || lastGroup >= 0 {
@@ -575,7 +686,7 @@ func Import(log, manifest []byte) (Result, error) {
 			}
 			continue
 		}
-		if s == "ES_OBS_01_BENCH_EVIDENCE PASS (4 operations x 3 modes x 3 repetitions)" {
+		if s == benchEnd {
 			ends++
 			if ends > 1 || !active || starts != 1 {
 				return Result{}, invalid
@@ -655,11 +766,6 @@ func Import(log, manifest []byte) (Result, error) {
 			r.Groups[g].Samples = append(r.Groups[g].Samples, Sample{Mode: a[2], Occurrence: occ, InputLine: i + 1, SourceLine: source, Timestamp: stamp, Iterations: n, NS: json.Number(a[4]), Bytes: b, Allocs: c})
 			continue
 		}
-		if s == "FAIL" || strings.HasPrefix(s, "FAIL\t") || strings.HasPrefix(s, "--- FAIL:") || strings.HasPrefix(s, "##[error]") {
-			if m.RecordedStatus == "complete" {
-				return Result{}, invalid
-			}
-		}
 		if !active {
 			continue
 		}
@@ -693,6 +799,9 @@ func Import(log, manifest []byte) (Result, error) {
 		}
 	}
 	r.BlockComplete = (starts == 1 && ends == 1) || (m.EvidenceKind == "extracted" && starts == 0 && ends == 0)
+	if m.EvidenceKind == "full_job" {
+		r.BlockComplete = r.BlockComplete && full.phase == 4 && !full.checkoutNext && strings.HasSuffix(string(log), "\n")
+	}
 	if err := recompute(&r); err != nil {
 		return Result{}, err
 	}
