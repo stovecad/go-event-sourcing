@@ -186,6 +186,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return diagnostic(stderr, "UNSUPPORTED_COMMAND")
 	}
+	if args[0] == "plan" || args[0] == "validate-plan" {
+		return planCLI(args, stdout, stderr)
+	}
 	if args[0] == "list" {
 		if len(args) != 1 {
 			return diagnostic(stderr, "UNSUPPORTED_ARGUMENT")
