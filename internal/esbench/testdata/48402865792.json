@@ -1,0 +1,32 @@
+{
+  "schema": "esbench.manifest",
+  "schema_version": 1,
+  "run_id": "48402865792",
+  "evidence_kind": "extracted",
+  "source_url": "https://github.com/stovecad/go-event-sourcing/actions/runs/48402865792/job/148657047102",
+  "source_commit": "e9d10b676a0bd75e46feccac224ee7fc56a12553",
+  "source_tree": "f7c2a2b9bfcfe0d7fafaf572a8ebf4b25f595dc4",
+  "module_version": null,
+  "module_sum": null,
+  "checkout_recorded": true,
+  "isolation_recorded": null,
+  "exit_code": 0,
+  "recorded_status": "complete",
+  "source_first_line": 16340,
+  "environment": {
+    "go_version": "go1.27.4",
+    "goos": "linux",
+    "goarch": "amd64",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "gomaxprocs": "2",
+    "race": "false",
+    "pg_version": "16.16",
+    "fixture_revision": "46f6a642e526916c7162c566e4a842e879160de4",
+    "fixture_kind": "pgtest-v1",
+    "runner_class": "github-hosted",
+    "resource_limit": null,
+    "pg_image": null,
+    "pg_settings": null,
+    "migration_revision": null
+  }
+}
