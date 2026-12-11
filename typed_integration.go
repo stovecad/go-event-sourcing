@@ -63,12 +63,10 @@ func (c TypedEventCodec[T]) decodePayload(payload json.RawMessage, scan *typedJS
 	}
 	// Every JSON object member needs a colon. Valid JSON with fewer than
 	// two colon bytes cannot contain duplicate keys, even when some colons
-	// occur inside strings. Ambiguous inputs retain the full token walk.
+	// occur inside strings.
 	firstColon := bytes.IndexByte(payload, ':')
 	if firstColon >= 0 && bytes.IndexByte(payload[firstColon+1:], ':') >= 0 && bytes.IndexByte(payload, '{') >= 0 {
-		keys := json.NewDecoder(bytes.NewReader(payload))
-		keys.UseNumber()
-		if !hasUniqueJSONKeys(keys, scan) {
+		if !typedJSONKeysUnique(payload, scan) {
 			return zero, ErrInvalidEvent
 		}
 	}
@@ -82,6 +80,20 @@ func (c TypedEventCodec[T]) decodePayload(payload json.RawMessage, scan *typedJS
 		return zero, ErrInvalidEvent
 	}
 	return value, nil
+}
+
+func typedJSONKeysUnique(payload []byte, scan *typedJSONKeyScan) bool {
+	if scan == nil {
+		switch checkUnescapedJSONKeys(payload) {
+		case jsonKeysUnique:
+			return true
+		case jsonKeysDuplicate:
+			return false
+		}
+	}
+	keys := json.NewDecoder(bytes.NewReader(payload))
+	keys.UseNumber()
+	return hasUniqueJSONKeys(keys, scan)
 }
 
 // A Go decoder can merge duplicate members that PostgreSQL JSONB replaces.

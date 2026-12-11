@@ -36,6 +36,7 @@ func BenchmarkTypedReplayPaths(b *testing.B) {
 	for _, tc := range []struct{ name, layout string }{
 		{"MultiCompact", `{"details":{"aliases":[{"name":"sample"}],"category":"fixture"},"name":%q}`},
 		{"MultiJSONB", `{"name": %q, "details": {"aliases": [{"name": "sample"}], "category": "fixture"}}`},
+		{"MultiEscaped", `{"\u006eame": %q, "details": {"aliases": [{"name": "sample"}], "category": "fixture"}}`},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			values := make([]string, 0, 4)
@@ -45,6 +46,11 @@ func BenchmarkTypedReplayPaths(b *testing.B) {
 			benchmarkTypedReplayPaths(b, multi, values)
 		})
 	}
+	b.Run("WideObject", func(b *testing.B) {
+		wide := es.TypedEventCodec[map[string]int]{Type: "WideEvent", SchemaVersion: 1, Validate: func(map[string]int) error { return nil }}
+		const payload = `{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10,"k":11,"l":12}`
+		benchmarkTypedReplayPaths(b, wide, []string{payload, payload, payload, payload})
+	})
 }
 
 func benchmarkTypedReplayPaths[T any](b *testing.B, c es.TypedEventCodec[T], payloads []string) {

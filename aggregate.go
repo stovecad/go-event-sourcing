@@ -203,6 +203,14 @@ func (a *AggregateRoot[S]) AcceptCommitted(stored []EventEnvelope) error {
 		if got.Key != a.key || got.StreamVersion != a.version+int64(i)+1 || got.Type != want.Type || got.SchemaVersion != want.SchemaVersion {
 			return ErrCommitMismatch
 		}
+		// Append returns the original payload bytes. Identical valid JSON
+		// needs no compaction. Payloads with different bytes still use it.
+		if bytes.Equal(want.Payload, got.Payload) {
+			if !json.Valid(want.Payload) {
+				return ErrCommitMismatch
+			}
+			continue
+		}
 		before, err1 := compact(want.Payload)
 		after, err2 := compact(got.Payload)
 		if err1 != nil || err2 != nil || !bytes.Equal(before, after) {
