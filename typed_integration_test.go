@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type typedMembershipInvited struct {
@@ -31,7 +32,12 @@ func fixtureTypedCodec() TypedEventCodec[typedMembershipInvited] {
 
 func fixtureTypedRoot(t *testing.T, registry *Registry) *AggregateRoot[typedMembershipState] {
 	t.Helper()
-	root, err := NewAggregateRoot(fixtureKey("typed-adapter"), typedMembershipState{},
+	return fixtureTypedRootForKey(t, registry, fixtureKey("typed-adapter"))
+}
+
+func fixtureTypedRootForKey(t *testing.T, registry *Registry, key AggregateKey) *AggregateRoot[typedMembershipState] {
+	t.Helper()
+	root, err := NewAggregateRoot(key, typedMembershipState{},
 		func(s typedMembershipState) (typedMembershipState, error) { return s, nil },
 		registry)
 	if err != nil {
@@ -54,6 +60,91 @@ func fixtureTypedRoot(t *testing.T, registry *Registry) *AggregateRoot[typedMemb
 		t.Fatal(err)
 	}
 	return root
+}
+
+type TypedAliasEmbedded struct {
+	Key string `json:"k"`
+}
+
+type typedAliasCustom struct {
+	Value typedMembershipInvited
+}
+
+func (c *typedAliasCustom) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &c.Value)
+}
+
+func (c typedAliasCustom) MarshalJSON() ([]byte, error) {
+	return []byte(`{"role":"reader","Role":"writer"}`), nil
+}
+
+func TestTypedAppendChecksOrderWithoutChangingLegacyDecoding(t *testing.T) {
+	t.Run("escaped nested Unicode embedded field", func(t *testing.T) {
+		type payload struct {
+			Items []struct{ TypedAliasEmbedded } `json:"items"`
+		}
+		codec := TypedEventCodec[payload]{"Unicode", 1, func(payload) error { return nil }}
+		assertTypedAppendParity(t, codec,
+			`{"items":[{"\u212a":"reader","k":"writer"}]}`,
+			`{"items": [{"k": "writer", "K": "reader"}]}`, true)
+	})
+	t.Run("case-sensitive map keys", func(t *testing.T) {
+		type payload struct {
+			Roles map[string]typedMembershipInvited `json:"roles"`
+		}
+		codec := TypedEventCodec[payload]{"Map", 1, func(value payload) error {
+			if value.Roles["role"].Role != "reader" || value.Roles["Role"].Role != "writer" {
+				return ErrInvalidEvent
+			}
+			return nil
+		}}
+		assertTypedAppendParity(t, codec,
+			`{"roles":{"role":{"role":"reader"},"Role":{"role":"writer"}}}`,
+			`{"roles": {"Role": {"role": "writer"}, "role": {"role": "reader"}}}`, false)
+	})
+	t.Run("distinct exact struct fields", func(t *testing.T) {
+		type payload struct {
+			Lower int `json:"role"`
+			Upper int `json:"Role"`
+		}
+		codec := TypedEventCodec[payload]{"Distinct", 1, func(payload) error { return nil }}
+		assertTypedAppendParity(t, codec, `{"role":1,"Role":2}`, `{"Role": 2, "role": 1}`, false)
+	})
+	t.Run("signed zero", func(t *testing.T) {
+		type payload struct {
+			Role float64 `json:"role"`
+		}
+		codec := TypedEventCodec[payload]{"SignedZero", 1, func(payload) error { return nil }}
+		assertTypedAppendParity(t, codec, `{"role":0.0,"Role":-0.0}`, `{"Role": 0.0, "role": 0.0}`, true)
+	})
+	t.Run("custom marshaler and unmarshaler", func(t *testing.T) {
+		codec := TypedEventCodec[typedAliasCustom]{"Custom", 1, func(typedAliasCustom) error { return nil }}
+		event, err := codec.Encode(typedAliasCustom{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertTypedAppendParity(t, codec, string(event.Payload), `{"Role": "writer", "role": "reader"}`, true)
+	})
+}
+
+func assertTypedAppendParity[T any](t *testing.T, codec TypedEventCodec[T], input, normalized string, wantConflict bool) {
+	t.Helper()
+	registry := NewRegistry()
+	if err := codec.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	event := Event{Type: codec.Type, SchemaVersion: codec.SchemaVersion, Payload: json.RawMessage(input)}
+	if err := registry.Validate(event); err != nil {
+		t.Fatalf("legacy validation rejected readable history: %v", err)
+	}
+	check, err := registry.validateForAppend(event)
+	if err != nil || check == nil {
+		t.Fatalf("typed append omitted JSONB parity check: %v", err)
+	}
+	err = check(json.RawMessage(normalized))
+	if (wantConflict && err != ErrInvalidEvent) || (!wantConflict && err != nil) {
+		t.Fatalf("JSONB parity error %v, want conflict %t", err, wantConflict)
+	}
 }
 
 func TestESGO01j_TypedCodecRoundTripAndRootHandler(t *testing.T) {
@@ -274,7 +365,7 @@ func FuzzTypedCodecDuplicateGuardParity(f *testing.F) {
 		if wantValid && bytes.IndexByte(input, '{') >= 0 {
 			keys := json.NewDecoder(bytes.NewReader(input))
 			keys.UseNumber()
-			wantValid = hasUniqueJSONKeys(keys)
+			wantValid = hasUniqueJSONKeys(keys, nil)
 		}
 		got, err := codec.DecodePayload(input)
 		if wantValid {
@@ -283,6 +374,24 @@ func FuzzTypedCodecDuplicateGuardParity(f *testing.F) {
 			}
 		} else if !errors.Is(err, ErrInvalidEvent) || got != nil {
 			t.Fatal("invalid input accepted or returned a partial value")
+		}
+	})
+}
+
+func FuzzTypedCaseFoldParity(f *testing.F) {
+	for _, pair := range [][2]string{
+		{"role", "Role"}, {"k", "K"}, {"s", "ſ"}, {"Å", "å"}, {"σ", "ς"},
+		{"S", "ſ"}, {"role", "roles"}, {"K", "K"}, {"İ", "i"}, {"𐐀", "𐐨"},
+	} {
+		f.Add(pair[0], pair[1])
+	}
+	f.Fuzz(func(t *testing.T, left, right string) {
+		if !utf8.ValidString(left) || !utf8.ValidString(right) {
+			return // The JSON decoder supplies valid UTF-8 object keys.
+		}
+		got := hasFoldedJSONKeys(map[string]struct{}{left: {}, right: {}})
+		if want := left != right && strings.EqualFold(left, right); got != want {
+			t.Fatalf("folded collision for %q and %q is %t, want %t", left, right, got, want)
 		}
 	})
 }

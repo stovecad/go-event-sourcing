@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -14,21 +16,33 @@ const (
 	maxAppendBatchBytes  = 16 << 20
 )
 
-const insertAppendBatch = `WITH batch AS MATERIALIZED (
+const appendBatchSQLStart = `WITH batch AS MATERIALIZED (
  SELECT event_type,schema_version,raw_payload::jsonb AS payload,position
- FROM unnest($11::text[],$12::integer[],$13::text[])
-      WITH ORDINALITY AS input(event_type,schema_version,raw_payload,position)
+ FROM `
+
+const insertAppendBatch = appendBatchSQLStart + `unnest($11::text[],$12::integer[],$13::text[])
+ WITH ORDINALITY AS input(event_type,schema_version,raw_payload,position)` + appendBatchSQLEnd
+
+const insertAppendSingle = appendBatchSQLStart + `(VALUES ($11::text,$12::integer,$13::text,1::bigint))
+ AS input(event_type,schema_version,raw_payload,position)` + appendBatchSQLEnd
+
+const appendBatchSQLEnd = `
+), rejected AS MATERIALIZED (
+ SELECT 1 FROM batch WHERE octet_length(payload::text)>$14::bigint LIMIT 1
 ), inserted AS (
  INSERT INTO es_stored_events(org_id,aggregate_type,aggregate_id,stream_version,event_type,event_schema_version,
                               payload,commit_id,event_ordinal,command_id,actor_id,correlation_id,causation_id)
  SELECT $1,$2,$3,$4::bigint+position,event_type,schema_version,payload,$6,
         ($5::bigint+position-1)::integer,$7,$8,$9,$10
  FROM batch
- WHERE NOT EXISTS (SELECT 1 FROM batch WHERE octet_length(payload::text)>$14::bigint)
+ WHERE NOT EXISTS (SELECT 1 FROM rejected)
  ORDER BY position
  RETURNING event_id,event_ordinal,server_occurred_at
 )
-SELECT event_id,event_ordinal,server_occurred_at FROM inserted ORDER BY event_ordinal`
+SELECT event_id,event_ordinal,server_occurred_at,false AS over_limit FROM inserted
+UNION ALL
+SELECT 0,0,statement_timestamp(),true FROM rejected
+ORDER BY event_ordinal`
 
 // AppendWithinTx appends contiguous stream events and matching outbox rows in
 // the caller-owned pgx.Tx. ExpectedVersion CAS is serialized by row lock.
@@ -43,8 +57,14 @@ func (s Store) AppendWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, 
 		return nil, ErrInvalidEvent
 	}
 	for _, ev := range events {
-		if err := s.Registry.Validate(ev); err != nil {
+		check, err := s.Registry.validateForAppend(ev)
+		if err != nil {
 			return nil, err
+		}
+		if check != nil {
+			if err := validateTypedAppendJSONB(ctx, tx, ev.Payload, check); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO es_stream_heads(org_id,aggregate_type,aggregate_id,head_version) VALUES($1,$2,$3,0) ON CONFLICT DO NOTHING`, key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
@@ -93,33 +113,59 @@ func appendBatchSize(events []Event) int {
 }
 
 func appendBatchWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, meta EventMetadata, current int64, nextOrdinal int, events []Event, stored []EventEnvelope) error {
-	types := make([]string, len(events))
-	versions := make([]int, len(events))
-	payloads := make([]string, len(events))
-	for i, event := range events {
-		types[i], versions[i], payloads[i] = event.Type, event.SchemaVersion, string(event.Payload)
+	// Keep the original pgx array and diagnostic for an out-of-range version.
+	single := len(events) == 1 && events[0].SchemaVersion <= math.MaxInt32
+	query := insertAppendBatch
+	var typesParam, versionsParam, payloadsParam any
+	if single {
+		query = insertAppendSingle
+		event := events[0]
+		typesParam, versionsParam, payloadsParam = event.Type, event.SchemaVersion, string(event.Payload)
+	} else {
+		types := make([]string, len(events))
+		versions := make([]int64, len(events))
+		payloads := make([]string, len(events))
+		var maxVersion int
+		for i, event := range events {
+			types[i], versions[i], payloads[i] = event.Type, int64(event.SchemaVersion), string(event.Payload)
+			maxVersion = max(maxVersion, event.SchemaVersion)
+		}
+		typesParam, versionsParam, payloadsParam = types, versions, payloads
+		if maxVersion > math.MaxInt32 {
+			legacy := make([]int, len(events))
+			for i, event := range events {
+				legacy[i] = event.SchemaVersion
+			}
+			versionsParam = legacy
+		}
 	}
-	rows, err := tx.Query(ctx, insertAppendBatch, key.OrganizationID, key.AggregateType, key.AggregateID,
+	rows, err := tx.Query(ctx, query, key.OrganizationID, key.AggregateType, key.AggregateID,
 		current, int64(nextOrdinal), meta.CommitID, meta.CommandID, meta.ActorID, meta.CorrelationID, meta.CausationID,
-		types, versions, payloads, MaxAggregateReplayEventBytes)
+		typesParam, versionsParam, payloadsParam, MaxAggregateReplayEventBytes)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 
-	ids := make([]int64, len(events))
+	var id int64
+	var ordinal int
+	var occurred time.Time
+	var overLimit bool
+	fields := []any{&id, &ordinal, &occurred, &overLimit}
+	var resultErr error
 	i := 0
 	for rows.Next() {
-		var id int64
-		var ordinal int
-		var occurred time.Time
-		if err := rows.Scan(&id, &ordinal, &occurred); err != nil {
+		if err := rows.Scan(fields...); err != nil {
 			return err
 		}
-		if i == len(events) || ordinal != nextOrdinal+i {
-			return fmt.Errorf("%w: unexpected event ordinal from batch insert", ErrEventGap)
+		if overLimit {
+			resultErr = ErrReplayBudgetExceeded
+			break
 		}
-		ids[i] = id
+		if i == len(events) || ordinal != nextOrdinal+i {
+			resultErr = fmt.Errorf("%w: unexpected event ordinal from batch insert", ErrEventGap)
+			break
+		}
 		event := events[i]
 		stored[i] = EventEnvelope{
 			EventID: id, Key: key, StreamVersion: current + int64(i) + 1,
@@ -129,20 +175,35 @@ func appendBatchWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, meta 
 		}
 		i++
 	}
+	// Finish the statement before interpreting its result. In particular a
+	// statement trigger can fail even when the admission check refused a row.
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if resultErr != nil {
+		return resultErr
+	}
 	if i == 0 {
-		return ErrReplayBudgetExceeded
+		return pgx.ErrNoRows
 	}
 	if i != len(events) {
 		return fmt.Errorf("%w: incomplete batch insert", ErrEventGap)
 	}
 	// Keep outbox insertion in a separate statement so policies and triggers
 	// can read the staged events through the caller's transaction.
-	tag, err := tx.Exec(ctx, `INSERT INTO es_outbox(event_id)
+	var tag pgconn.CommandTag
+	if single {
+		tag, err = tx.Exec(ctx, `INSERT INTO es_outbox(event_id) VALUES($1)`, stored[0].EventID)
+	} else {
+		ids := make([]int64, len(stored))
+		for i, envelope := range stored {
+			ids[i] = envelope.EventID
+		}
+		tag, err = tx.Exec(ctx, `INSERT INTO es_outbox(event_id)
 SELECT event_id FROM unnest($1::bigint[]) WITH ORDINALITY AS batch(event_id,position)
 ORDER BY position`, ids)
+	}
 	if err != nil {
 		return err
 	}

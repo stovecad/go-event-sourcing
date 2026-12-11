@@ -5,6 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -26,6 +30,11 @@ type TypedEventCodec[T any] struct {
 	Validate      func(T) error
 }
 
+type typedJSONKeyScan struct {
+	foldedAlias  bool
+	negativeZero bool
+}
+
 func (c TypedEventCodec[T]) valid() bool {
 	return c.Type != "" && c.SchemaVersion >= 1 && c.Validate != nil
 }
@@ -41,6 +50,10 @@ func (c TypedEventCodec[T]) Signature() EventSignature {
 // Domain validation runs on the independently decoded value. No raw
 // decoder/validator/serializer error containing user data escapes.
 func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
+	return c.decodePayload(payload, nil)
+}
+
+func (c TypedEventCodec[T]) decodePayload(payload json.RawMessage, scan *typedJSONKeyScan) (T, error) {
 	var zero T
 	if !c.valid() {
 		return zero, ErrUnsupportedSchema
@@ -55,7 +68,7 @@ func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
 	if firstColon >= 0 && bytes.IndexByte(payload[firstColon+1:], ':') >= 0 && bytes.IndexByte(payload, '{') >= 0 {
 		keys := json.NewDecoder(bytes.NewReader(payload))
 		keys.UseNumber()
-		if !hasUniqueJSONKeys(keys) {
+		if !hasUniqueJSONKeys(keys, scan) {
 			return zero, ErrInvalidEvent
 		}
 	}
@@ -73,10 +86,17 @@ func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
 
 // A Go decoder can merge duplicate members that PostgreSQL JSONB replaces.
 // Walk the validated input before decoding so neither version is staged.
-func hasUniqueJSONKeys(decoder *json.Decoder) bool {
+func hasUniqueJSONKeys(decoder *json.Decoder, scan *typedJSONKeyScan) bool {
 	token, err := decoder.Token()
 	if err != nil {
 		return false
+	}
+	if scan != nil && !scan.negativeZero {
+		if number, ok := token.(json.Number); ok && number[0] == '-' {
+			// Include values that round to signed zero in a float32 field.
+			value, _ := strconv.ParseFloat(string(number), 32)
+			scan.negativeZero = value == 0
+		}
 	}
 	switch token {
 	case json.Delim('{'):
@@ -91,13 +111,16 @@ func hasUniqueJSONKeys(decoder *json.Decoder) bool {
 				return false
 			}
 			seen[key] = struct{}{}
-			if !hasUniqueJSONKeys(decoder) {
+			if !hasUniqueJSONKeys(decoder, scan) {
 				return false
 			}
 		}
+		if scan != nil && !scan.foldedAlias && len(seen) > 1 {
+			scan.foldedAlias = hasFoldedJSONKeys(seen)
+		}
 	case json.Delim('['):
 		for decoder.More() {
-			if !hasUniqueJSONKeys(decoder) {
+			if !hasUniqueJSONKeys(decoder, scan) {
 				return false
 			}
 		}
@@ -108,17 +131,95 @@ func hasUniqueJSONKeys(decoder *json.Decoder) bool {
 	return err == nil
 }
 
+// Fold only for collision detection. The original keys still go intact to
+// encoding/json, whose struct selection and map behavior remain authoritative.
+func hasFoldedJSONKeys(keys map[string]struct{}) bool {
+	var aliases map[string]struct{}
+	for key := range keys {
+		folded := strings.Map(foldJSONKeyRune, key)
+		if folded == key {
+			continue
+		}
+		if _, same := keys[folded]; same {
+			return true
+		}
+		if _, same := aliases[folded]; same {
+			return true
+		}
+		if aliases == nil {
+			aliases = make(map[string]struct{})
+		}
+		aliases[folded] = struct{}{}
+	}
+	return false
+}
+
+func foldJSONKeyRune(r rune) rune {
+	if r >= unicode.MaxASCII {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				r = next
+				break
+			}
+			r = next
+		}
+	}
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
+}
+
 // Register installs the codec's exact type/version in the existing Registry.
 // Duplicate registration and invalid configuration fail closed. The codec
 // must be registered BEFORE the first append or replay using that version.
+// Appends with distinct case-folding aliases must decode to the same value
+// after JSONB normalization. Historical reads retain the original decoder.
 func (c TypedEventCodec[T]) Register(registry *Registry) error {
 	if registry == nil || !c.valid() {
 		return ErrUnsupportedSchema
 	}
-	return registry.Register(c.Type, c.SchemaVersion, func(payload json.RawMessage) error {
-		_, err := c.DecodePayload(payload)
-		return err
+	return registry.register(c.Type, c.SchemaVersion, eventValidation{
+		read: func(payload json.RawMessage) error {
+			_, err := c.DecodePayload(payload)
+			return err
+		},
+		prepareAppend: c.prepareAppend,
 	})
+}
+
+func (c TypedEventCodec[T]) prepareAppend(payload json.RawMessage) (jsonbParityCheck, error) {
+	var scan typedJSONKeyScan
+	original, err := c.decodePayload(payload, &scan)
+	if err != nil || !scan.foldedAlias {
+		return nil, err
+	}
+	return func(normalized json.RawMessage) error {
+		durable, err := c.DecodePayload(normalized)
+		// DeepEqual considers signed zeros equal, although a reducer can
+		// distinguish their signs. Fail closed on that numeric ambiguity.
+		if err != nil || scan.negativeZero || !reflect.DeepEqual(original, durable) {
+			return ErrInvalidEvent
+		}
+		return nil
+	}, nil
+}
+
+// Have PostgreSQL normalize the exact input on the caller's connection. This
+// needs no table grants and bounds the returned text by the normal append cap.
+func validateTypedAppendJSONB(ctx context.Context, tx pgx.Tx, payload json.RawMessage, check jsonbParityCheck) error {
+	const query = `WITH normalized AS MATERIALIZED (
+ SELECT ($1::text::jsonb)::text AS payload
+) SELECT CASE WHEN octet_length(payload) <= $2::bigint THEN payload END FROM normalized`
+	var normalized []byte
+	if err := tx.QueryRow(ctx, query, string(payload), MaxEventPageEventBytes).Scan(&normalized); err != nil {
+		return err
+	}
+	if normalized == nil {
+		return ErrReplayBudgetExceeded
+	}
+	return check(normalized)
 }
 
 // Encode creates a validated Event from a typed domain-owned value.
