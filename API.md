@@ -59,9 +59,15 @@ Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be mod
 - Projection model and contiguous per-stream checkpoint commit atomically. Rebuild in an inactive generation; explicitly verify parity and activate under the guarded generation lock. EndOfPass is not catch-up. Never emit effects from replay or projection.
 - Reactors handle committed deliveries at least once. Workers validate before starting a lease and check it again before dispatch. Renewal and completion check expiry after acquiring the delivery row lock. A pending retry exhausted by a lower MaxAttempts moves to the dead-letter queue when due and selected on a tick. Quarantined deliveries remain parked pending explicit resume. Preserve stable effect identities across retries. Providers must independently deduplicate external effects.
 - Historical query scope, schema, cursor and JSON budget are not authorization. Use trusted resource checks before returning events. An event ID identifies a row, not a safe global commit high-water mark.
-- esctl supports history/check/lag/dead with trusted tenant input, a read-only role and bounded metadata pages; structural checks are not domain validation. Do not expose it as an unauthenticated HTTP endpoint.
+- `esctl` supports `history`, `check`, `lag`, `dead` and `quarantine` with trusted tenant input, a read-only role and bounded metadata pages. Keep the CLI behind the application's operator authorization.
 
 Prefer additive changes; preserve exported types, aliases, error identities, transaction ownership and documented semantics. Document any correctness/security fix with downstream and real-PG regressions. Do not freeze physical query plans or deployment permissions.
+
+### Diagnose background work
+
+Use `ListReactorSchemaQuarantinesWithinTx` or `esctl -command quarantine -org ORG -reactor NAME -limit 50` to read metadata for deliveries waiting on a schema repair. Use the last event ID as `-after` for the next page. Start again at zero to discover any rows parked behind the cursor. After the repair is deployed, the authorized application can use the event ID with `ResumeReactorSchemaQuarantineWithinTx`.
+
+When a stream page fails during sweep, catch-up or shadow replay, use `errors.As` with `*ProjectionStreamError` to read the failed stream's `Key`. Use `errors.Is` or `errors.As` to inspect the underlying cause. The progress cursor remains at the last stream page whose transaction committed.
 
 ### Append and history-query compatibility notes
 

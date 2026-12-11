@@ -121,10 +121,11 @@ func TestESGO01i_ResumeOnlyFromCommittedCursorAfterFailure(t *testing.T) {
 	commitFixture(t, pool, b, 0, "replay-fail-b-commit", invite("teacher"))
 	p := fixtureGenerationProjector(3)
 	failCalls := 0
+	cause := errors.New("injected failure: do not persist failed stream")
 	p.BeforeCheckpoint = func() error {
 		failCalls++
 		if failCalls == 2 {
-			return errors.New("injected failure: do not persist failed stream")
+			return cause
 		}
 		return nil
 	}
@@ -136,6 +137,7 @@ func TestESGO01i_ResumeOnlyFromCommittedCursorAfterFailure(t *testing.T) {
 		report.Completed || report.EndOfPass {
 		t.Fatalf("failed page did not preserve committed cursor: %+v err=%v", report, err)
 	}
+	requireProjectionStreamError(t, err, b, cause)
 	var bViews, bCheckpoint int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM es_test_gen_view WHERE aggregate_id=$1 AND generation=3",
 		b.AggregateID).Scan(&bViews); err != nil {

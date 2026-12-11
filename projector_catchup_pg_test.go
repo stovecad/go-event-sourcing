@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func catchUpBudget(pages, streams, events int) ProjectionCatchUpBudget {
@@ -152,10 +154,11 @@ func TestESGO01q_FailureCarriesCommittedResumeCursor(t *testing.T) {
 		AggregateType: a.AggregateType,
 	}
 	calls := 0
+	cause := &pgconn.PgError{Code: "23514", Message: "injected halfway through projector pass"}
 	p.BeforeCheckpoint = func() error {
 		calls++
 		if calls == 2 {
-			return errors.New("injected halfway through projector pass")
+			return cause
 		}
 		return nil
 	}
@@ -166,6 +169,11 @@ func TestESGO01q_FailureCarriesCommittedResumeCursor(t *testing.T) {
 		fail.ScannedStreams != 1 || fail.AppliedEvents != 1 ||
 		fail.NextAfterAggregateID != a.AggregateID {
 		t.Fatalf("partial failure erased committed cursor or faked catch-up: %+v err=%v", fail, err)
+	}
+	requireProjectionStreamError(t, err, b, cause)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr != cause {
+		t.Fatalf("catch-up lost the original PostgreSQL error: %v", err)
 	}
 	var bView int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM es_test_gen_view "+

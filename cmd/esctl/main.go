@@ -30,14 +30,14 @@ func main() {
 func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("esctl", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	command := flags.String("command", "", "history|check|lag|dead")
+	command := flags.String("command", "", "history|check|lag|dead|quarantine")
 	org := flags.String("org", "", "trusted organization ID")
 	aggregateType := flags.String("type", "", "aggregate type")
 	aggregateID := flags.String("id", "", "aggregate ID")
 	projector := flags.String("projector", "", "projector name")
 	reactor := flags.String("reactor", "", "reactor name")
 	generation := flags.Int("generation", 0, "projection generation")
-	after := flags.Int64("after", 0, "version for history, event ID for dead letters")
+	after := flags.Int64("after", 0, "version for history, event ID for dead letters or quarantine")
 	limit := flags.Int("limit", 50, "maximum items to return (1..256)")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("invalid arguments: %w", err)
@@ -54,12 +54,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if *aggregateType == "" || *projector == "" || *generation < 1 {
 			return es.ErrInvalidEvent
 		}
-	case "dead":
+	case "dead", "quarantine":
 		if *reactor == "" {
 			return es.ErrInvalidEvent
 		}
 	default:
-		return errors.New("command must be history, check, lag or dead")
+		return errors.New("command must be history, check, lag, dead or quarantine")
 	}
 	dsn := os.Getenv("PG_URL")
 	if dsn == "" {
@@ -99,6 +99,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}, *generation)
 	case "dead":
 		payload, err = es.ListDeadLettersWithinTx(ctx, tx, *org, *reactor, *after, *limit)
+	case "quarantine":
+		payload, err = es.ListReactorSchemaQuarantinesWithinTx(ctx, tx, *org, *reactor, *after, *limit)
 	}
 	if err != nil {
 		return err

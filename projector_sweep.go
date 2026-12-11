@@ -18,6 +18,24 @@ type ProjectionSweepPage struct {
 	EndOfPass            bool
 }
 
+// ProjectionStreamError identifies the stream whose page failed during a
+// sweep, catch-up, or shadow replay. Use errors.As to inspect the stream
+// key. Error returns the cause's message without adding stream identifiers.
+type ProjectionStreamError struct {
+	Key AggregateKey
+	err error
+}
+
+func (e *ProjectionStreamError) Error() string {
+	if e.err == nil {
+		return "eventsourcing: projection stream failed"
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns the error from the failed projection page.
+func (e *ProjectionStreamError) Unwrap() error { return e.err }
+
 // SweepPendingPage discovers a bounded page of lagging streams for an
 // authorized organization and applies a bounded event page to each stream.
 // It never uses event_id allocation order as a commit cursor.
@@ -25,7 +43,8 @@ type ProjectionSweepPage struct {
 // Each successful per-stream page commits its read model and checkpoint in
 // one transaction. On failure, the returned cursor points only past streams
 // whose transactions committed; restarting from the empty cursor is also
-// safe because checkpoints prevent duplicate projection.
+// safe because checkpoints prevent duplicate projection. A failed stream page
+// returns a *ProjectionStreamError identifying that stream.
 //
 // New commits behind the cursor require a new pass starting at "".
 // EndOfPass does not imply permanent catch-up during concurrent writes.
@@ -98,7 +117,7 @@ func (p Projector) sweepPendingPage(
 		n, err := p.projectStreamPage(ctx, pool, key, eventLimit, shadow)
 		if err != nil {
 			progress.EndOfPass = false
-			return progress, err
+			return progress, &ProjectionStreamError{Key: key, err: err}
 		}
 		progress.ScannedStreams++
 		progress.AppliedEvents += n

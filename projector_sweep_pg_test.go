@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func requireProjectionStreamError(t *testing.T, err error, key AggregateKey, cause error) {
+	t.Helper()
+	var failure *ProjectionStreamError
+	if !errors.As(err, &failure) || failure == nil {
+		t.Fatalf("expected a projection stream error, got %v", err)
+	}
+	if failure.Key != key || !errors.Is(err, cause) {
+		t.Fatalf("expected stream %v and cause %v, got stream %v and error %v", key, cause, failure.Key, err)
+	}
+	if err.Error() != cause.Error() {
+		t.Fatalf("expected original error text %q, got %q", cause.Error(), err.Error())
+	}
+}
+
 func TestESGO01c3_SweepPagesAcrossStreamsAndEventPages(t *testing.T) {
 	pool := poolForTest(t)
 	keys := []AggregateKey{
@@ -96,10 +110,11 @@ func TestESGO01c3_PartialSweepFailureResumesFromCommittedCursor(t *testing.T) {
 	p := fixtureGenerationProjector(5)
 	scope := ProjectionScope{Projector: p.Name, OrganizationID: keyA.OrganizationID, AggregateType: keyA.AggregateType}
 	calls := 0
+	cause := errors.New("injected second stream failure")
 	p.BeforeCheckpoint = func() error {
 		calls++
 		if calls == 2 {
-			return errors.New("injected second stream failure")
+			return cause
 		}
 		return nil
 	}
@@ -107,6 +122,7 @@ func TestESGO01c3_PartialSweepFailureResumesFromCommittedCursor(t *testing.T) {
 	if err == nil || progress.ScannedStreams != 1 || progress.AppliedEvents != 1 || progress.NextAfterAggregateID != keyA.AggregateID || progress.EndOfPass {
 		t.Fatalf("failure must preserve committed resume cursor: %+v err=%v", progress, err)
 	}
+	requireProjectionStreamError(t, err, keyB, cause)
 	var checkpointA int64
 	if err := pool.QueryRow(ctx, "SELECT last_version FROM es_checkpoints WHERE projector=$1 AND generation=$2 AND org_id=$3 AND aggregate_type=$4 AND aggregate_id=$5",
 		p.Name, p.Generation, keyA.OrganizationID, keyA.AggregateType, keyA.AggregateID).Scan(&checkpointA); err != nil || checkpointA != 1 {
