@@ -92,24 +92,27 @@ type StreamStructure struct {
 	Contiguous   bool
 }
 
+// CheckStreamStructureWithinTx compares the head with all stored versions in a
+// single statement snapshot, including in a READ COMMITTED transaction.
 func CheckStreamStructureWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey) (StreamStructure, error) {
 	var result StreamStructure
 	if tx == nil || !validOperatorKey(key) {
 		return result, ErrInvalidEvent
 	}
-	err := tx.QueryRow(ctx, "SELECT head_version FROM es_stream_heads "+
-		"WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3",
-		key.OrganizationID, key.AggregateType, key.AggregateID).Scan(&result.HeadVersion)
+	err := tx.QueryRow(ctx, `SELECT h.head_version, s.stored_events, s.first_version, s.last_version
+FROM es_stream_heads h
+CROSS JOIN LATERAL (
+ SELECT COUNT(*) AS stored_events, COALESCE(MIN(e.stream_version),0) AS first_version,
+        COALESCE(MAX(e.stream_version),0) AS last_version
+ FROM es_stored_events e
+ WHERE e.org_id=h.org_id AND e.aggregate_type=h.aggregate_type AND e.aggregate_id=h.aggregate_id
+) s
+WHERE h.org_id=$1 AND h.aggregate_type=$2 AND h.aggregate_id=$3`,
+		key.OrganizationID, key.AggregateType, key.AggregateID).
+		Scan(&result.HeadVersion, &result.StoredEvents, &result.FirstVersion, &result.LastVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, ErrStreamNotFound
 	}
-	if err != nil {
-		return result, err
-	}
-	err = tx.QueryRow(ctx, "SELECT COUNT(*),COALESCE(MIN(stream_version),0),COALESCE(MAX(stream_version),0) "+
-		"FROM es_stored_events WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3",
-		key.OrganizationID, key.AggregateType, key.AggregateID).
-		Scan(&result.StoredEvents, &result.FirstVersion, &result.LastVersion)
 	if err != nil {
 		return result, err
 	}

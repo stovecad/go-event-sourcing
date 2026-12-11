@@ -50,7 +50,7 @@ Unknown names return an error wrapping fs.ErrNotExist. Returned bytes can be mod
 - Use bounded replay with private state, explicit total time/event/byte limits and READ ONLY transactions. A completed page is an observed head, not fresh authorization. Release canceled transactions with bounded detached cleanup. Discard private state on failure.
 - A receipt-only no-op still needs application-owned fresh grant and expected-version fences; a rejected command emits no domain events. A duplicate command resolves its original receipt under current authorization.
 - Projection model and contiguous per-stream checkpoint commit atomically. Rebuild in an inactive generation; explicitly verify parity and activate under the guarded generation lock. EndOfPass is not catch-up. Never emit effects from replay or projection.
-- Reactors handle committed deliveries at least once, with fenced claims, renewals, retries and dead-letter/quarantine handling. Preserve stable effect identities across retries. A provider must independently deduplicate; a lease does not prove an external effect did or did not occur.
+- Reactors handle committed deliveries at least once. Workers validate before starting a lease and check it again before dispatch. Renewal and completion check expiry after acquiring the delivery row lock. A pending retry exhausted by a lower MaxAttempts moves to the dead-letter queue when due and selected on a tick. Quarantined deliveries remain parked pending explicit resume. Preserve stable effect identities across retries. Providers must independently deduplicate external effects.
 - Historical query scope, schema, cursor and JSON budget are not authorization. Use trusted resource checks before returning events. An event ID identifies a row, not a safe global commit high-water mark.
 - esctl supports history/check/lag/dead with trusted tenant input, a read-only role and bounded metadata pages; structural checks are not domain validation. Do not expose it as an unauthenticated HTTP endpoint.
 
@@ -59,8 +59,16 @@ Prefer additive changes; preserve exported types, aliases, error identities, tra
 ### Append and history-query compatibility notes
 
 - With valid append arguments and a nil Registry, AppendWithinTx returns ErrUnsupportedSchema before SQL. Other invalid arguments may return ErrInvalidEvent. Preserve error identity; changing this sentinel would be a compatibility decision.
+- AppendWithinTx rejects an event whose stored JSONB text would exceed MaxEventPageEventBytes (8 MiB) with ErrReplayBudgetExceeded. This applies to aggregate and integration appends as well. Roll back the full transaction on this error. Count-only readers remain available for previously committed events over this limit.
 - EventQueryFilter accepts at most MaxEventQueryEventTypes (32) entries, including repeats; each name is nonempty and at most 128 bytes. Empty selects all types. The same validation applies to budgeted history queries.
 - After physical COMMIT, AcceptCommitted takes the original append-returned envelopes, not JSONB readback. It compares compact bytes, not semantic JSON equality. Resolve uncertain outcomes via durable receipt/history and rehydrate a fresh root; never acknowledge a guessed commit.
+- TypedEventCodec rejects repeated JSON object keys at any depth. Raw event codecs and reducers must account for PostgreSQL JSONB normalization.
+
+### Snapshot schema changes
+
+A save for the same stream version can replace a snapshot with one encoded using a strictly newer state schema version. A save at the same or an older schema version returns ErrSnapshotConflict. The conflict check reads the current schema version. Replacement also needs UPDATE permission on the cache table. Readers using an older codec can rebuild state from compatible snapshots and stored events.
+
+RestoreAggregateWithinTx reduces its page size when the default cumulative byte budget is exceeded. Explicitly budgeted replay and restore calls continue to reject pages that exceed the chosen budget.
 
 ## PostgreSQL bounded contexts in separate schemas
 

@@ -3,6 +3,7 @@ package eventsourcing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,8 @@ import (
 // SAME transaction before COMMIT. On error the caller MUST ROLLBACK.
 // A nil Registry with otherwise valid arguments returns ErrUnsupportedSchema
 // before SQL, preserving the existing Registry.Validate error identity.
+// Payloads whose PostgreSQL JSONB text exceeds MaxAggregateReplayEventBytes
+// return ErrReplayBudgetExceeded so new events can be read by budgeted APIs.
 func (s Store) AppendWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, expected ExpectedVersion, meta EventMetadata, events []Event) ([]EventEnvelope, error) {
 	if tx == nil || key.OrganizationID == "" || key.AggregateType == "" || key.AggregateID == "" || int64(expected) < 0 || meta.CommitID == "" || meta.CommandID == "" || meta.ActorID == "" || len(events) == 0 {
 		return nil, ErrInvalidEvent
@@ -46,7 +49,14 @@ func (s Store) AppendWithinTx(ctx context.Context, tx pgx.Tx, key AggregateKey, 
 		var occurred time.Time
 		version := current + int64(i) + 1
 		err := tx.QueryRow(ctx, `INSERT INTO es_stored_events(org_id,aggregate_type,aggregate_id,stream_version,event_type,event_schema_version,payload,commit_id,event_ordinal,command_id,actor_id,correlation_id,causation_id)
-   VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING event_id,server_occurred_at`, key.OrganizationID, key.AggregateType, key.AggregateID, version, ev.Type, ev.SchemaVersion, string(ev.Payload), meta.CommitID, ordinal, meta.CommandID, meta.ActorID, meta.CorrelationID, meta.CausationID).Scan(&id, &occurred)
+ SELECT $1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13
+ WHERE octet_length($7::jsonb::text) <= $14::bigint
+ RETURNING event_id,server_occurred_at`, key.OrganizationID, key.AggregateType, key.AggregateID,
+			version, ev.Type, ev.SchemaVersion, string(ev.Payload), meta.CommitID, ordinal, meta.CommandID,
+			meta.ActorID, meta.CorrelationID, meta.CausationID, MaxAggregateReplayEventBytes).Scan(&id, &occurred)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrReplayBudgetExceeded
+		}
 		if err != nil {
 			return nil, err
 		}

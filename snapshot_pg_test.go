@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -246,6 +247,68 @@ func TestESGO01b3_RealPostgresSnapshotRollbackDuplicateFutureAndTenant(t *testin
 	}
 }
 
+func TestSnapshotCodecUpgradeRefreshesUnchangedStream(t *testing.T) {
+	pool := pgSnapshotFixture(t)
+	key := fixtureKey("snapshot-schema-refresh")
+	commitFixture(t, pool, key, 0, "snapshot-schema-refresh", invite("reader"))
+	root, oldCodec := pgMemberRoot(t, key)
+	if err := root.Rehydrate(committedHistory(t, pool, key, 0)); err != nil {
+		t.Fatal(err)
+	}
+	old, err := SnapshotFromAggregate(root, oldCodec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveSnapshotFixture(t, pool, old)
+	newCodec := oldCodec
+	newCodec.SchemaVersion++
+	if _, version, report := restoreMemberFixture(t, pool, key, newCodec.SchemaVersion); version != 1 || report.UsedSnapshot || report.ReplayedEvents != 1 {
+		t.Fatalf("old codec did not fall back to source: version=%d report=%+v", version, report)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := SaveAggregateSnapshotWithinTx(ctx, tx, root, newCodec); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, report := restoreMemberFixture(t, pool, key, oldCodec.SchemaVersion); !report.UsedSnapshot || report.ReplayedEvents != 0 {
+		t.Fatalf("rollback did not preserve old snapshot: %+v", report)
+	}
+	newer, err := SnapshotFromAggregate(root, newCodec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveSnapshotFixture(t, pool, newer)
+	got, version, report := restoreMemberFixture(t, pool, key, newCodec.SchemaVersion)
+	if version != 1 || !report.UsedSnapshot || report.ReplayedEvents != 0 || got.Role != "reader" || got.Steps != 1 {
+		t.Fatalf("refreshed codec was not restored: state=%+v version=%d report=%+v", got, version, report)
+	}
+
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := (SnapshotStore{}).SaveWithinTx(ctx, tx, old); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("older writer replaced the new snapshot: %v", err)
+	}
+	if err := (SnapshotStore{}).SaveWithinTx(ctx, tx, newer); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("same-schema duplicate replaced snapshot: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, report := restoreMemberFixture(t, pool, key, oldCodec.SchemaVersion); report.UsedSnapshot || report.ReplayedEvents != 1 {
+		t.Fatalf("old codec did not fall back after upgrade: %+v", report)
+	}
+}
+
 // A stream with more snapshots than the cap must never preload every state,
 // and budget exhaustion must fall back to the full immutable event history.
 func TestESGO01b3_BoundedSnapshotCandidateCountAndBytes(t *testing.T) {
@@ -438,6 +501,70 @@ func TestESGO01b3_PagedRestoreParityCancellationAndBudget(t *testing.T) {
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDefaultSnapshotRestoreShrinksPageToByteBudget(t *testing.T) {
+	pool := pgSnapshotFixture(t)
+	key := fixtureKey("snapshot-shrink-page")
+	signature := EventSignature{Type: "Counted", SchemaVersion: 1}
+	// The contents are immaterial. Avoid decoding multi-megabyte fields in
+	// the test validator and reducer on top of the library's JSON validation.
+	store := Store{Registry: NewRegistry()}
+	if err := store.Registry.Register(signature.Type, signature.SchemaVersion, func(json.RawMessage) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	root, err := NewAggregateRoot(key, 0, func(s int) (int, error) { return s, nil }, store.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.AddPartial(AggregatePartial[int]{Name: "counter", Handlers: map[EventSignature]AggregateReducer[int]{
+		signature: func(s *int, _ json.RawMessage) error {
+			*s = *s + 1
+			return nil
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	codec := SnapshotCodec[int]{SchemaVersion: 1, Encode: func(s int) (json.RawMessage, error) { return json.Marshal(s) }, Decode: func(data json.RawMessage) (int, error) {
+		var s int
+		err := json.Unmarshal(data, &s)
+		return s, err
+	}}
+	payload := json.RawMessage("\"" + strings.Repeat("x", int(MaxAggregateReplayPageBytes/3)) + "\"")
+	event := Event{Type: signature.Type, SchemaVersion: signature.SchemaVersion, Payload: payload}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	meta := EventMetadata{CommitID: "snapshot-shrink-page", CommandID: "snapshot-shrink-page", ActorID: "actor"}
+	if _, err := store.AppendWithinTx(ctx, tx, key, 0, meta, []Event{event, event, event}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	budget := AggregateReplayBudget{
+		MaxEvents: MaxProjectionPageEvents, MaxEventBytes: MaxAggregateReplayEventBytes,
+		MaxPageBytes: MaxAggregateReplayPageBytes, PageTimeout: 10 * time.Second,
+	}
+	if report, err := RestoreAggregateBudgetedWithinTx(ctx, tx, store, root, codec, budget, nil); !errors.Is(err, ErrReplayBudgetExceeded) || root.Version() != 0 || report != (SnapshotRestoreReport{}) {
+		t.Fatalf("explicit byte budget did not fail atomically: version=%d report=%+v err=%v", root.Version(), report, err)
+	}
+	report, err := RestoreAggregateWithinTx(ctx, tx, store, root, codec, nil)
+	if err != nil || root.Version() != 3 || report.UsedSnapshot || report.ReplayedEvents != 3 {
+		t.Fatalf("default restore did not make progress: version=%d report=%+v err=%v", root.Version(), report, err)
+	}
+	state, err := root.State()
+	if err != nil || state != 3 {
+		t.Fatalf("restored state did not include every event: %+v err=%v", state, err)
 	}
 }
 

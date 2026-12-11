@@ -99,6 +99,112 @@ func TestESGO01o_OversizeStoredJSONNeverReachesReducerOrRoot(t *testing.T) {
 		after.TotalAlloc-before.TotalAlloc)
 }
 
+func TestStoreAppendEnforcesCanonicalEventByteLimit(t *testing.T) {
+	pool := poolForTest(t)
+	store := Store{Registry: NewRegistry()}
+	key := fixtureKey("canonical-append-limit")
+	const canonicalEmpty = `{"role": ""}`
+	atLimit := invite(strings.Repeat("x", int(MaxAggregateReplayEventBytes)-len(canonicalEmpty)))
+	tooLarge := invite(strings.Repeat("x", int(MaxAggregateReplayEventBytes)-len(canonicalEmpty)+1))
+	if err := store.Registry.Register(atLimit.Type, 1, func(json.RawMessage) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(tooLarge.Payload)) != MaxAggregateReplayEventBytes {
+		t.Fatal("fixture must be accepted by a raw-byte-only size check")
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := store.AppendWithinTx(ctx, tx, key, 0, EventMetadata{CommitID: "canonical-exact-limit", CommandID: "exact-limit", ActorID: "actor"}, []Event{atLimit}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	meta := EventMetadata{CommitID: "canonical-oversize", CommandID: "canonical-oversize", ActorID: "actor"}
+	stored, err := store.AppendWithinTx(ctx, tx, key, 1, meta, []Event{invite("reader"), tooLarge})
+	if stored != nil || !errors.Is(err, ErrReplayBudgetExceeded) {
+		t.Fatalf("oversized JSONB returned %d events, err=%v", len(stored), err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if head, events, outbox, _ := state(t, pool, key); head != 1 || events != 1 || outbox != 1 {
+		t.Fatalf("rollback left a partial append: head=%d events=%d outbox=%d", head, events, outbox)
+	}
+
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	called := false
+	stored, mapped, err := store.AppendWithIntegrationWithinTx(ctx, tx, key, 1, meta, []Event{tooLarge}, IntegrationMapping{
+		ProducerContext: "test",
+		Map: func(EventEnvelope) ([]IntegrationEvent, error) {
+			called = true
+			return nil, nil
+		},
+	})
+	if stored != nil || mapped != nil || called || !errors.Is(err, ErrReplayBudgetExceeded) {
+		t.Fatalf("integration path returned %d events and %d messages, mapped=%t err=%v", len(stored), len(mapped), called, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older binaries could store this event. The canonical budgeted path still
+	// fails closed, while the count-only compatibility reader can recover it.
+	if _, err := pool.Exec(ctx, `WITH legacy AS (
+ INSERT INTO es_stored_events(org_id,aggregate_type,aggregate_id,stream_version,event_type,event_schema_version,payload,commit_id,event_ordinal,command_id,actor_id)
+ VALUES($1,$2,$3,2,$4,1,$5::jsonb,'legacy',0,'legacy','actor') RETURNING event_id
+) INSERT INTO es_outbox(event_id) SELECT event_id FROM legacy`,
+		key.OrganizationID, key.AggregateType, key.AggregateID, tooLarge.Type, string(tooLarge.Payload)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE es_stream_heads SET head_version=2 WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3`,
+		key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	root, err := NewAggregateRoot(key, 0, func(state int) (int, error) { return state, nil }, store.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.AddPartial(AggregatePartial[int]{Name: "counter", Handlers: map[EventSignature]AggregateReducer[int]{
+		{Type: atLimit.Type, SchemaVersion: 1}: func(state *int, _ json.RawMessage) error {
+			*state = *state + 1
+			return nil
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	budget := replayBudget(1, MaxAggregateReplayEventBytes, MaxAggregateReplayPageBytes)
+	budget.PageTimeout = 30 * time.Second
+	if page, err := ReplayAggregatePageBudgetedWithinTx(ctx, tx, store, root, budget, nil); err != nil || page.Applied != 1 || page.PayloadBytes != MaxAggregateReplayEventBytes {
+		t.Fatalf("exact limit was not replayable: %+v err=%v", page, err)
+	}
+	if page, err := ReplayAggregatePageBudgetedWithinTx(ctx, tx, store, root, budget, nil); !errors.Is(err, ErrReplayBudgetExceeded) || page.Applied != 0 || root.Version() != 1 {
+		t.Fatalf("oversized legacy event was applied: %+v root=%d err=%v", page, root.Version(), err)
+	}
+	legacy, err := store.LoadStreamPageWithinTx(ctx, tx, key, 1, 1)
+	if err != nil || len(legacy) != 1 || int64(len(legacy[0].Payload)) != MaxAggregateReplayEventBytes+1 {
+		t.Fatalf("oversized legacy event was not recoverable: len=%d err=%v", len(legacy), err)
+	}
+}
+
 func TestESGO01o_CumulativePageBudgetRejectsWithoutPartialState(t *testing.T) {
 	pool := poolForTest(t)
 	key := fixtureKey("budgeted-cumulative")

@@ -36,8 +36,8 @@ func (c TypedEventCodec[T]) Signature() EventSignature {
 	return EventSignature{Type: c.Type, SchemaVersion: c.SchemaVersion}
 }
 
-// DecodePayload strictly decodes this pinned event schema. Unknown JSON
-// object fields, trailing JSON values and JSON null are not accepted.
+// DecodePayload strictly decodes this pinned event schema. Unknown or duplicate
+// JSON object fields, trailing JSON values and JSON null are not accepted.
 // Domain validation runs on the independently decoded value. No raw
 // decoder/validator/serializer error containing user data escapes.
 func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
@@ -47,6 +47,13 @@ func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
 	}
 	if !json.Valid(payload) || bytes.Equal(bytes.TrimSpace(payload), []byte("null")) {
 		return zero, ErrInvalidEvent
+	}
+	if bytes.IndexByte(payload, '{') >= 0 {
+		keys := json.NewDecoder(bytes.NewReader(payload))
+		keys.UseNumber()
+		if !hasUniqueJSONKeys(keys) {
+			return zero, ErrInvalidEvent
+		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -58,6 +65,43 @@ func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
 		return zero, ErrInvalidEvent
 	}
 	return value, nil
+}
+
+// A Go decoder can merge duplicate members that PostgreSQL JSONB replaces.
+// Walk the validated input before decoding so neither version is staged.
+func hasUniqueJSONKeys(decoder *json.Decoder) bool {
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]struct{})
+		for decoder.More() {
+			token, err := decoder.Token()
+			key, ok := token.(string)
+			if err != nil || !ok {
+				return false
+			}
+			if _, duplicate := seen[key]; duplicate {
+				return false
+			}
+			seen[key] = struct{}{}
+			if !hasUniqueJSONKeys(decoder) {
+				return false
+			}
+		}
+	case json.Delim('['):
+		for decoder.More() {
+			if !hasUniqueJSONKeys(decoder) {
+				return false
+			}
+		}
+	default:
+		return true
+	}
+	_, err = decoder.Token()
+	return err == nil
 }
 
 // Register installs the codec's exact type/version in the existing Registry.

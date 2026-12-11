@@ -6,9 +6,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// These helpers run inside TickOnce's ONE caller-owned claim transaction.
-// They never COMMIT, open another transaction or execute a user handler.
-// Keep the exact SQL predicates and statement order when refactoring here.
+// These helpers run inside TickOnce's claim transaction.
+// They never COMMIT, open another transaction or execute a reactor handler.
 
 // The statement-stable cutoff permits a lease_until index range. A lease
 // expiring during the statement is eligible on a later tick. The numeric
@@ -34,35 +33,51 @@ func (r Reactor) expireExhaustedReactorLeasesWithinTx(ctx context.Context, tx pg
 	return err
 }
 
-// claimDueReactorDeliveryWithinTx SKIP LOCKED-selects a due event and then
-// records the new lease in the same transaction. pgx.ErrNoRows means there
-// was no due delivery; TickOnce still commits the preceding seeding work.
-func (r Reactor) claimDueReactorDeliveryWithinTx(ctx context.Context, tx pgx.Tx, token string) (int64, int, error) {
+// lockDueReactorDeliveryWithinTx selects and locks a due event without
+// starting its lease. pgx.ErrNoRows still permits COMMIT of discovery work.
+// Pending retries are selected even when a lowered limit exhausted them. An
+// operator must first resume a schema quarantine to give it a finite due time.
+func (r Reactor) lockDueReactorDeliveryWithinTx(ctx context.Context, tx pgx.Tx) (int64, int, error) {
 	var eventID int64
 	var previousAttempts int
 	err := tx.QueryRow(ctx, "SELECT d.event_id,d.attempts FROM es_reactor_deliveries d "+
 		"JOIN es_stored_events e ON e.event_id=d.event_id "+
-		"WHERE e.org_id=$3 AND d.reactor=$1 AND d.attempts < $2 AND "+
+		"WHERE e.org_id=$3 AND d.reactor=$1 AND "+
 		"((d.status='pending' AND d.next_attempt_at <= clock_timestamp()) OR "+
-		"(d.status='inflight' AND d.lease_until <= clock_timestamp())) "+
+		"(d.status='inflight' AND d.attempts < $2 AND d.lease_until <= clock_timestamp())) "+
 		"ORDER BY d.next_attempt_at,d.event_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED",
 		r.Name, r.MaxAttempts, r.OrganizationID).Scan(&eventID, &previousAttempts)
+	return eventID, previousAttempts, err
+}
+
+func (r Reactor) deadLetterExhaustedReactorRetryWithinTx(ctx context.Context, tx pgx.Tx, eventID int64) error {
+	tag, err := tx.Exec(ctx, `UPDATE es_reactor_deliveries
+SET status='dead',updated_at=clock_timestamp(),last_error_code='attempts_exhausted'
+WHERE reactor=$1 AND event_id=$2 AND status='pending' AND attempts >= $3`,
+		r.Name, eventID, r.MaxAttempts)
 	if err != nil {
-		return 0, 0, err
-	}
-	tag, err := tx.Exec(ctx, "UPDATE es_reactor_deliveries "+
-		"SET status='inflight', attempts=attempts+1, lease_token=$3, "+
-		"lease_until=clock_timestamp()+($4::bigint * interval '1 millisecond'), "+
-		"updated_at=clock_timestamp() "+
-		"WHERE reactor=$1 AND event_id=$2",
-		r.Name, eventID, token, r.LeaseDuration.Milliseconds())
-	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return 0, 0, ErrReactorLeaseLost
+		return ErrReactorLeaseLost
 	}
-	return eventID, previousAttempts, nil
+	return nil
+}
+
+func (r Reactor) startReactorLeaseWithinTx(ctx context.Context, tx pgx.Tx, eventID int64, token string) error {
+	tag, err := tx.Exec(ctx, `WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS now)
+UPDATE es_reactor_deliveries d
+SET status='inflight',attempts=attempts+1,lease_token=$3,
+    lease_until=tick.now+($4::bigint * interval '1 millisecond'),updated_at=tick.now
+FROM tick WHERE d.reactor=$1 AND d.event_id=$2`,
+		r.Name, eventID, token, r.LeaseDuration.Milliseconds())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrReactorLeaseLost
+	}
+	return nil
 }
 
 // loadClaimedReactorEnvelopeWithinTx reads the committed source only for the
@@ -96,18 +111,16 @@ func (r Reactor) validateAndUpcastClaimedReactorEnvelope(envelope EventEnvelope)
 	return envelope, originalErr, schemaErr
 }
 
-// quarantineClaimedReactorSchemaWithinTx resets the speculative attempt and
-// parks a broken schema as non-due. TickOnce owns the following COMMIT.
-func (r Reactor) quarantineClaimedReactorSchemaWithinTx(ctx context.Context, tx pgx.Tx, eventID int64, token string, previousAttempts int, schemaErr error) (string, error) {
+// Quarantine the locked delivery before any new attempt has been started.
+func (r Reactor) quarantineReactorSchemaWithinTx(ctx context.Context, tx pgx.Tx, eventID int64, schemaErr error) (string, error) {
 	code := reactorSchemaErrorCode(schemaErr)
 	tag, quarantineErr := tx.Exec(ctx, "UPDATE es_reactor_deliveries "+
-		"SET status='pending',attempts=$4,lease_token=NULL,lease_until=NULL,"+
-		"next_attempt_at='infinity'::timestamptz,last_error_code=$5,"+
+		"SET status='pending',lease_token=NULL,lease_until=NULL,"+
+		"next_attempt_at='infinity'::timestamptz,last_error_code=$3,"+
 		"updated_at=clock_timestamp() "+
-		"WHERE reactor=$1 AND event_id=$2 AND lease_token=$3 "+
-		"AND status='inflight' "+
-		"AND EXISTS (SELECT 1 FROM es_stored_events e WHERE e.event_id=$2 AND e.org_id=$6)",
-		r.Name, eventID, token, previousAttempts, code, r.OrganizationID)
+		"WHERE reactor=$1 AND event_id=$2 "+
+		"AND EXISTS (SELECT 1 FROM es_stored_events e WHERE e.event_id=$2 AND e.org_id=$4)",
+		r.Name, eventID, code, r.OrganizationID)
 	if quarantineErr != nil {
 		return "", quarantineErr
 	}

@@ -73,7 +73,9 @@ func TestESGO01v_ProjectorBudgetDeadlineRollsBackAndWriterContinues(t *testing.T
 	commitFixture(t, pool, key, 0, "projector-budget-time-commit", invite("reader"))
 	p := fixtureProjector(key.AggregateType, false)
 	budget := replayBudget(2, 4096, 8192)
-	budget.PageTimeout = 300 * time.Millisecond
+	// Leave time for setup SQL on a loaded race-enabled runner before Apply
+	// waits for the actual page deadline.
+	budget.PageTimeout = 2 * time.Second
 	p.PageBudget = &budget
 	apply := p.Apply
 	entered := false

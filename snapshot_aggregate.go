@@ -53,14 +53,15 @@ func SaveAggregateSnapshotWithinTx[S any](ctx context.Context, tx pgx.Tx, root *
 }
 
 // RestoreAggregateWithinTx uses the canonical resource-budgeted replay API.
+// It retries with a smaller page when events exceed the cumulative byte limit.
 // The aggregate is published only once a complete page is observed. No head
 // lock is held during restoration; the caller must still use expected-version
 // CAS for a subsequent command. Continuous growth or slow work can time out.
 func RestoreAggregateWithinTx[S any](ctx context.Context, tx pgx.Tx, store Store, root *AggregateRoot[S], codec SnapshotCodec[S], upcasters *Upcasters) (SnapshotRestoreReport, error) {
-	return RestoreAggregateBudgetedWithinTx(ctx, tx, store, root, codec, AggregateReplayBudget{
+	return restoreAggregateWithinTx(ctx, tx, store, root, codec, AggregateReplayBudget{
 		MaxEvents: MaxProjectionPageEvents, MaxEventBytes: MaxAggregateReplayEventBytes,
 		MaxPageBytes: MaxAggregateReplayPageBytes, PageTimeout: 10 * time.Second,
-	}, upcasters)
+	}, upcasters, true)
 }
 
 // RestoreAggregateBudgetedWithinTx restores from the newest usable candidate,
@@ -72,6 +73,10 @@ func RestoreAggregateWithinTx[S any](ctx context.Context, tx pgx.Tx, store Store
 // the existing page API in separate short transactions to rebuild a private root.
 // No external effects, source writes or automatic COMMIT are performed.
 func RestoreAggregateBudgetedWithinTx[S any](ctx context.Context, tx pgx.Tx, store Store, root *AggregateRoot[S], codec SnapshotCodec[S], budget AggregateReplayBudget, upcasters *Upcasters) (SnapshotRestoreReport, error) {
+	return restoreAggregateWithinTx(ctx, tx, store, root, codec, budget, upcasters, false)
+}
+
+func restoreAggregateWithinTx[S any](ctx context.Context, tx pgx.Tx, store Store, root *AggregateRoot[S], codec SnapshotCodec[S], budget AggregateReplayBudget, upcasters *Upcasters, shrinkPages bool) (SnapshotRestoreReport, error) {
 	var report SnapshotRestoreReport
 	if tx == nil || root == nil || !snapshotKeyValid(root.key) || root.clone == nil ||
 		len(root.pending) != 0 || codec.SchemaVersion < 1 || codec.Decode == nil || codec.Encode == nil ||
@@ -116,7 +121,7 @@ func RestoreAggregateBudgetedWithinTx[S any](ctx context.Context, tx pgx.Tx, sto
 			report.RejectedSnapshots++
 			continue
 		}
-		replayed, err := replaySnapshotSuffix(restoreCtx, tx, store, &staged, budget, upcasters)
+		replayed, err := replaySnapshotSuffix(restoreCtx, tx, store, &staged, head, budget, upcasters, shrinkPages)
 		if err != nil {
 			// A domain reducer can reject an otherwise decodable cached
 			// state. Retry an older candidate, but never hide infrastructure,
@@ -140,7 +145,7 @@ func RestoreAggregateBudgetedWithinTx[S any](ctx context.Context, tx pgx.Tx, sto
 	if err != nil {
 		return SnapshotRestoreReport{}, err
 	}
-	replayed, err := replaySnapshotSuffix(restoreCtx, tx, store, &staged, budget, upcasters)
+	replayed, err := replaySnapshotSuffix(restoreCtx, tx, store, &staged, head, budget, upcasters, shrinkPages)
 	if err != nil {
 		return SnapshotRestoreReport{}, err
 	}
@@ -164,10 +169,19 @@ func snapshotStagedRoot[S any](root *AggregateRoot[S], state S, version int64) (
 	return staged, nil
 }
 
-func replaySnapshotSuffix[S any](ctx context.Context, tx pgx.Tx, store Store, staged *AggregateRoot[S], budget AggregateReplayBudget, upcasters *Upcasters) (int, error) {
+func replaySnapshotSuffix[S any](ctx context.Context, tx pgx.Tx, store Store, staged *AggregateRoot[S], initialHead int64, budget AggregateReplayBudget, upcasters *Upcasters, shrinkPages bool) (int, error) {
+	// Start near the visible suffix size so a short, large history does not
+	// retry several page counts that would all select the same events.
+	if remaining := initialHead - staged.version; shrinkPages && remaining > 0 && remaining < int64(budget.MaxEvents) {
+		budget.MaxEvents = int(remaining)
+	}
 	total := 0
 	for {
 		page, err := ReplayAggregatePageBudgetedWithinTx(ctx, tx, store, staged, budget, upcasters)
+		if shrinkPages && errors.Is(err, ErrReplayBudgetExceeded) && budget.MaxEvents > 1 {
+			budget.MaxEvents = (budget.MaxEvents + 1) / 2
+			continue
+		}
 		if err != nil {
 			return 0, err
 		}

@@ -22,8 +22,9 @@ func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.P
 		return 0, err
 	}
 	defer rollbackOwnedTx(ctx, tx)
-	if _, err := tx.Exec(ctx, "INSERT INTO es_checkpoints(projector,generation,org_id,aggregate_type,aggregate_id,last_version) "+
-		"VALUES($1,$2,$3,$4,$5,0) ON CONFLICT DO NOTHING", p.Name, p.Generation, key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
+	inserted, err := tx.Exec(ctx, "INSERT INTO es_checkpoints(projector,generation,org_id,aggregate_type,aggregate_id,last_version) "+
+		"VALUES($1,$2,$3,$4,$5,0) ON CONFLICT DO NOTHING", p.Name, p.Generation, key.OrganizationID, key.AggregateType, key.AggregateID)
+	if err != nil {
 		return 0, err
 	}
 	var checkpoint int64
@@ -36,7 +37,15 @@ func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.P
 	if limit == 0 {
 		// Legacy full-stream calls retain one callback over the whole
 		// committed suffix, including the legacy never-created semantics.
-		events, err = p.Store.LoadStreamWithinTx(ctx, tx, key, checkpoint)
+		var foundHead bool
+		events, foundHead, err = p.Store.loadStreamWithinTx(ctx, tx, key, checkpoint)
+		if err == nil && !foundHead {
+			if inserted.RowsAffected() == 0 {
+				return 0, fmt.Errorf("%w: projector checkpoint without stream head", ErrEventGap)
+			}
+			// The deferred rollback discards the provisional checkpoint.
+			return 0, ctx.Err()
+		}
 	} else {
 		events, _, err = p.Store.loadStreamPageSnapshotWithinTx(ctx, tx, key, checkpoint, limit, maxEventBytes, maxPageBytes, false)
 	}
@@ -44,6 +53,8 @@ func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.P
 		return 0, err
 	}
 	if len(events) > 0 {
+		// Derive progress from the verified page before exposing its slice to Apply.
+		last := events[len(events)-1].StreamVersion
 		if err := p.applyStored(ctx, tx, key, events); err != nil {
 			return 0, err
 		}
@@ -55,7 +66,6 @@ func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.P
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		last := events[len(events)-1].StreamVersion
 		tag, err := tx.Exec(ctx, "UPDATE es_checkpoints SET last_version=$6 "+
 			"WHERE projector=$1 AND generation=$2 AND org_id=$3 AND aggregate_type=$4 AND aggregate_id=$5",
 			p.Name, p.Generation, key.OrganizationID, key.AggregateType, key.AggregateID, last)

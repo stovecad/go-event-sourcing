@@ -164,6 +164,64 @@ func TestESGO01j_TypedCodecRejectsUnknownsWrongVersionAndSecretFailures(t *testi
 	}
 }
 
+func TestTypedCodecRejectsDuplicateJSONKeys(t *testing.T) {
+	type fields struct {
+		A int `json:"a"`
+		B int `json:"b"`
+	}
+	type payload struct {
+		Data []fields `json:"data"`
+	}
+	codec := TypedEventCodec[payload]{
+		Type: "TypedDuplicateKeys", SchemaVersion: 1,
+		Validate: func(payload) error { return nil },
+	}
+	registry := NewRegistry()
+	if err := codec.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	root, err := NewAggregateRoot(fixtureKey("typed-duplicate"), 0, func(s int) (int, error) {
+		return s, nil
+	}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reducer, err := TypedAggregateReducer(codec, func(state *int, event payload) error {
+		for _, item := range event.Data {
+			*state += item.A + item.B
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.AddPartial(AggregatePartial[int]{
+		Name: "typed",
+		Handlers: map[EventSignature]AggregateReducer[int]{
+			codec.Signature(): reducer,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		`{"data":[{"a":1}],"data":[{"b":2}]}`,
+		`{"data":[{"a":1,"\u0061":2}]}`,
+	} {
+		err := root.Record(Event{Type: codec.Type, SchemaVersion: codec.SchemaVersion, Payload: json.RawMessage(input)})
+		if !errors.Is(err, ErrInvalidEvent) || len(root.PendingEvents()) != 0 {
+			t.Fatalf("duplicate JSON key staged an event: %v", err)
+		}
+	}
+	// Separate objects may reuse their own field names.
+	valid := Event{Type: codec.Type, SchemaVersion: codec.SchemaVersion, Payload: json.RawMessage(`{"data":[{"a":1},{"a":2}]}`)}
+	if err := root.Record(valid); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := root.State(); state != 3 || err != nil {
+		t.Fatalf("valid repeated fields in separate objects: state=%v err=%v", state, err)
+	}
+}
+
 func TestESGO01j_RejectMissingCodecAndMarshalFailure(t *testing.T) {
 	codec := TypedEventCodec[typedMembershipInvited]{Type: "Invalid", SchemaVersion: 0}
 	if _, err := codec.Encode(typedMembershipInvited{Role: "reader"}); !errors.Is(err, ErrUnsupportedSchema) {

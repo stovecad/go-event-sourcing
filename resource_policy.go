@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrReplayBudgetExceeded means an immutable stored JSONB event, or the
-// accumulated page, exceeds the trusted caller's byte budget. It includes
-// no payload, actor, tenant or user-provided data in its error message.
+// ErrReplayBudgetExceeded means either an append payload exceeds the hard
+// per-event JSONB byte limit, or a stored event/page exceeds the read budget.
+// It includes no payload, actor, tenant or user-provided data in its message.
 var ErrReplayBudgetExceeded = errors.New("eventsourcing: aggregate replay JSON byte budget exceeded")
 
 const (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -12,6 +13,21 @@ import (
 // transaction. At-least-once and provider idempotency are unchanged.
 func (r Reactor) dispatchReactorClaim(ctx context.Context, pool *pgxpool.Pool, claim reactorClaim, report ReactorTickReport) (ReactorTickReport, error) {
 	eventID, token, envelope := claim.envelope.EventID, claim.token, claim.envelope
+	// Materialization keeps the deadline check after the row lock. This
+	// implicit transaction ends before the callback; an ongoing handler
+	// still needs to renew its lease and deduplicate external effects.
+	var live bool
+	if err := pool.QueryRow(ctx, "WITH locked AS MATERIALIZED ("+lockReactorLeaseQuery+") "+
+		"SELECT EXISTS (SELECT 1 FROM locked WHERE lease_until>clock_timestamp())",
+		r.Name, eventID, token, r.OrganizationID).Scan(&live); err != nil {
+		return report, err
+	}
+	if !live {
+		return report, ErrReactorLeaseLost
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
 	var handlerErr error
 	if r.HandleDelivery != nil {
 		delivery := ReactorDelivery{
@@ -50,19 +66,27 @@ func finishReactorDelivery(ctx context.Context, pool *pgxpool.Pool, reactor, org
 	} else if dead {
 		status = "dead"
 	}
-	tag, err := pool.Exec(ctx, "UPDATE es_reactor_deliveries "+
-		"SET status=$4,lease_token=NULL,lease_until=NULL, "+
-		"next_attempt_at=clock_timestamp()+($5::bigint * interval '1 millisecond'), "+
-		"last_error_code=$6,updated_at=clock_timestamp() "+
-		"WHERE reactor=$1 AND event_id=$2 AND lease_token=$3 "+
-		"AND status='inflight' AND lease_until > clock_timestamp() "+
-		"AND EXISTS (SELECT 1 FROM es_stored_events e WHERE e.event_id=$2 AND e.org_id=$7)",
-		reactor, eventID, token, status, retryDelay.Milliseconds(), errorCode, organizationID)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer rollbackOwnedTx(ctx, tx)
+	if err := lockReactorLeaseWithinTx(ctx, tx, reactor, eventID, token, organizationID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS now)
+UPDATE es_reactor_deliveries d
+SET status=$4,lease_token=NULL,lease_until=NULL,
+    next_attempt_at=tick.now+($5::bigint * interval '1 millisecond'),
+    last_error_code=$6,updated_at=tick.now
+FROM tick WHERE d.reactor=$1 AND d.event_id=$2 AND d.lease_token=$3
+AND d.status='inflight' AND d.lease_until>tick.now`,
+		reactor, eventID, token, status, retryDelay.Milliseconds(), errorCode)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrReactorLeaseLost
 	}
-	return nil
+	return tx.Commit(ctx)
 }

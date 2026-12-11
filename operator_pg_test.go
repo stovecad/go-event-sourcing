@@ -56,6 +56,57 @@ func TestESGO01e1_HistoryInspectionAndStreamStructure(t *testing.T) {
 	}
 }
 
+// Run a writer immediately after the diagnostic's first completed SQL read.
+// A diagnostic issuing a second statement would see the new commit.
+type structureTestTx struct {
+	pgx.Tx
+	afterRead func()
+}
+
+func (tx structureTestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return structureTestRow{Row: tx.Tx.QueryRow(ctx, sql, args...), afterRead: tx.afterRead}
+}
+
+type structureTestRow struct {
+	pgx.Row
+	afterRead func()
+}
+
+func (r structureTestRow) Scan(dest ...any) error {
+	if err := r.Row.Scan(dest...); err != nil {
+		return err
+	}
+	r.afterRead()
+	return nil
+}
+
+func TestCheckStreamStructureObservesOneReadCommittedSnapshot(t *testing.T) {
+	pool := poolForTest(t)
+	key := fixtureKey("operator-structure-concurrent-append")
+	commitFixture(t, pool, key, 0, "operator-structure-before", invite("reader"))
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	committed := false
+	reader := structureTestTx{Tx: tx, afterRead: func() {
+		if !committed {
+			commitFixture(t, pool, key, 1, "operator-structure-after",
+				Event{Type: "MembershipActivated", SchemaVersion: 1, Payload: []byte(`{}`)})
+			committed = true
+		}
+	}}
+	structure, err := CheckStreamStructureWithinTx(ctx, reader, key)
+	if err != nil || structure != (StreamStructure{HeadVersion: 1, StoredEvents: 1, FirstVersion: 1, LastVersion: 1, Contiguous: true}) {
+		t.Fatalf("first diagnostic mixed snapshots: %+v err=%v", structure, err)
+	}
+	structure, err = CheckStreamStructureWithinTx(ctx, tx, key)
+	if err != nil || structure != (StreamStructure{HeadVersion: 2, StoredEvents: 2, FirstVersion: 1, LastVersion: 2, Contiguous: true}) {
+		t.Fatalf("second diagnostic missed the concurrent append: %+v err=%v", structure, err)
+	}
+}
+
 func TestESGO01e1_DetectMissingStoredEventAndMissingTail(t *testing.T) {
 	pool := poolForTest(t)
 	key := fixtureKey("operator-corrupt")

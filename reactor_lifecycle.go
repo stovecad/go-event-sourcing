@@ -21,7 +21,7 @@ type reactorClaim struct {
 // transaction. Neither effects nor ACK are allowed inside this boundary.
 // Reports expose only committed progress; a failed or ambiguous COMMIT
 // returns no claim and must never dispatch a handler.
-func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool) (*reactorClaim, ReactorTickReport, error) {
+func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool, commit func(context.Context, pgx.Tx) error) (*reactorClaim, ReactorTickReport, error) {
 	var report ReactorTickReport
 	if err := ctx.Err(); err != nil {
 		return nil, report, err
@@ -45,13 +45,18 @@ func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool) (*
 	if err := r.expireExhaustedReactorLeasesWithinTx(ctx, tx); err != nil {
 		return nil, ReactorTickReport{}, err
 	}
-	eventID, previousAttempts, err := r.claimDueReactorDeliveryWithinTx(ctx, tx, token)
+	eventID, previousAttempts, err := r.lockDueReactorDeliveryWithinTx(ctx, tx)
 	var claim *reactorClaim
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// Still commit seeding and expired-final-attempt transitions.
 	case err != nil:
 		return nil, ReactorTickReport{}, err
+	case previousAttempts >= r.MaxAttempts:
+		// A pending retry may have become exhausted after a policy change.
+		if err := r.deadLetterExhaustedReactorRetryWithinTx(ctx, tx, eventID); err != nil {
+			return nil, ReactorTickReport{}, err
+		}
 	default:
 		envelope, err := r.loadClaimedReactorEnvelopeWithinTx(ctx, tx, eventID)
 		if err != nil {
@@ -65,7 +70,7 @@ func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool) (*
 				}
 				return nil, ReactorTickReport{}, schemaErr
 			}
-			code, err := r.quarantineClaimedReactorSchemaWithinTx(ctx, tx, eventID, token, previousAttempts, schemaErr)
+			code, err := r.quarantineReactorSchemaWithinTx(ctx, tx, eventID, schemaErr)
 			if err != nil {
 				return nil, ReactorTickReport{}, err
 			}
@@ -73,6 +78,11 @@ func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool) (*
 			report.SchemaQuarantined = true
 			report.SchemaErrorCode = code
 		} else {
+			// Source reads and callbacks in the codec run while holding the
+			// delivery lock, before any time is spent from the new lease.
+			if err := r.startReactorLeaseWithinTx(ctx, tx, eventID, token); err != nil {
+				return nil, ReactorTickReport{}, err
+			}
 			claim = &reactorClaim{envelope: envelope, token: token, attempt: previousAttempts + 1}
 			report.Claimed = true
 			report.EventID = eventID
@@ -82,7 +92,7 @@ func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool) (*
 	if err := ctx.Err(); err != nil {
 		return nil, ReactorTickReport{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commit(ctx, tx); err != nil {
 		return nil, ReactorTickReport{}, err
 	}
 	return claim, report, nil

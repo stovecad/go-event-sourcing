@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -53,6 +54,25 @@ func reactorEffectKey(organizationID, reactor string, eventID int64) string {
 	return "sc-es-v1-" + hex.EncodeToString(digest[:])
 }
 
+// A predicate evaluated by UPDATE before a row-lock wait can observe a live
+// lease that has expired by the time the wait ends. Lock without testing the
+// deadline, then sample database time with the lock held.
+const lockReactorLeaseQuery = `SELECT d.lease_until FROM es_reactor_deliveries d
+WHERE d.reactor=$1 AND d.event_id=$2 AND d.lease_token=$3 AND d.status='inflight'
+AND EXISTS (SELECT 1 FROM es_stored_events e WHERE e.event_id=d.event_id AND e.org_id=$4)
+FOR UPDATE OF d`
+
+func lockReactorLeaseWithinTx(ctx context.Context, tx pgx.Tx, reactor string, eventID int64, token, organizationID string) error {
+	tag, err := tx.Exec(ctx, lockReactorLeaseQuery, reactor, eventID, token, organizationID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrReactorLeaseLost
+	}
+	return nil
+}
+
 // Renew extends only this delivery's still-valid, tenant-scoped PostgreSQL
 // lease by the original configured LeaseDuration. It never shortens an
 // existing lease and never takes ownership of an expired/reclaimed delivery.
@@ -73,22 +93,25 @@ func (d ReactorDelivery) Renew(ctx context.Context) error {
 		d.duration < time.Millisecond || d.duration > time.Hour {
 		return ErrInvalidEvent
 	}
-	if err := ctx.Err(); err != nil {
+	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, "UPDATE es_reactor_deliveries d "+
-		"SET lease_until=GREATEST(d.lease_until,clock_timestamp()+($5::bigint * interval '1 millisecond')),"+
-		"updated_at=clock_timestamp() "+
-		"WHERE d.reactor=$1 AND d.event_id=$2 AND d.lease_token=$3 "+
-		"AND d.status='inflight' AND d.lease_until > clock_timestamp() "+
-		"AND EXISTS (SELECT 1 FROM es_stored_events e "+
-		"WHERE e.event_id=d.event_id AND e.org_id=$4)",
-		d.reactor, d.eventID, d.token, d.organizationID, d.duration.Milliseconds())
+	defer rollbackOwnedTx(ctx, tx)
+	if err := lockReactorLeaseWithinTx(ctx, tx, d.reactor, d.eventID, d.token, d.organizationID); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS now)
+UPDATE es_reactor_deliveries d
+SET lease_until=GREATEST(d.lease_until,tick.now+($4::bigint * interval '1 millisecond')),updated_at=tick.now
+FROM tick WHERE d.reactor=$1 AND d.event_id=$2 AND d.lease_token=$3
+AND d.status='inflight' AND d.lease_until>tick.now`,
+		d.reactor, d.eventID, d.token, d.duration.Milliseconds())
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrReactorLeaseLost
 	}
-	return nil
+	return tx.Commit(ctx)
 }

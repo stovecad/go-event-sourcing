@@ -57,7 +57,7 @@ func explainMixedLoadClaim(t *testing.T, pool *pgxpool.Pool, worker Reactor, siz
 	if err := worker.expireExhaustedReactorLeasesWithinTx(ctx, capture); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := worker.claimDueReactorDeliveryWithinTx(ctx, capture, "probe-rollback-token"); err != nil {
+	if _, _, err := worker.lockDueReactorDeliveryWithinTx(ctx, capture); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -550,7 +550,7 @@ lease_token='dense-expired',lease_until='2001-01-01' WHERE reactor=$1 AND event_
 	}
 	defer probe.Rollback(ctx)
 	capture := &mixedLoadCaptureTx{Tx: probe}
-	id, attempts, err := worker.claimDueReactorDeliveryWithinTx(ctx, capture, "dense-probe")
+	id, attempts, err := worker.lockDueReactorDeliveryWithinTx(ctx, capture)
 	if err != nil || id != tail[1].EventID || attempts != 1 ||
 		!reflect.DeepEqual(capture.dueArgs, []any{name, 3, "org_A"}) {
 		t.Fatalf("runtime due claim changed ordering/scope: id=%d attempts=%d err=%v", id, attempts, err)
@@ -573,15 +573,15 @@ lease_token='dense-expired',lease_until='2001-01-01' WHERE reactor=$1 AND event_
 		t.Fatal(err)
 	}
 	defer probe.Rollback(ctx)
-	id, attempts, err = worker.claimDueReactorDeliveryWithinTx(ctx, probe, "dense-retry")
+	id, attempts, err = worker.lockDueReactorDeliveryWithinTx(ctx, probe)
 	if err != nil || id != tail[0].EventID || attempts != 0 {
 		t.Fatalf("released earliest row was skipped: id=%d attempts=%d err=%v", id, attempts, err)
 	}
 	if err := probe.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := mixedLoadCount(t, pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1 AND lease_token IN ('dense-probe','dense-retry')", name); got != 0 {
-		t.Fatal("diagnostic claim survived rollback")
+	if got := mixedLoadCount(t, pool, "SELECT count(*) FROM es_reactor_deliveries WHERE reactor=$1 AND status='inflight' AND lease_token='dense-expired'", name); got != 1 {
+		t.Fatal("diagnostic claim changed delivery state")
 	}
 	t.Logf("DENSE_DUE_FENCES SCALE=%d tenant=true ordering=true skip_locked=true rollback=true", size)
 	compareTenantDueIndexes(t, pool, capture.dueSQL, size, tail[0].EventID, tail[1].EventID)

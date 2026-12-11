@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,16 +45,19 @@ type Reactor struct {
 	// HandleDelivery is the optional lease-aware alternative to Handle.
 	// Configure exactly ONE handler. Existing Handle users are unchanged.
 	HandleDelivery ReactorDeliveryHandler
-	MaxAttempts    int
-	LeaseDuration  time.Duration
-	RetryBase      time.Duration
-	RetryMax       time.Duration
+	// A pending retry exhausted by a lower limit moves to the dead-letter
+	// queue when selected on a tick, once its retry time arrives.
+	MaxAttempts   int
+	LeaseDuration time.Duration
+	RetryBase     time.Duration
+	RetryMax      time.Duration
 	// DisableHistoricalSeeding is a trusted OPS stop for discovering new events.
 	// Previously durable due deliveries continue through the normal claim path.
 	DisableHistoricalSeeding bool
 }
 
 type ReactorTickReport struct {
+	// Claimed records a committed lease even if it is lost before dispatch.
 	Claimed        bool
 	EventID        int64
 	Attempt        int
@@ -61,7 +65,7 @@ type ReactorTickReport struct {
 	RetryScheduled bool
 	DeadLettered   bool
 	// SchemaQuarantined is an operator-action-needed outcome: the upcast
-	// failed before claim COMMIT, no handler ran, and no attempt was consumed.
+	// failed before the lease started, no handler ran, and no attempt was consumed.
 	// EventID identifies the quarantined delivery; SchemaErrorCode is a
 	// fixed, payload-free diagnostic. Claimed remains false.
 	SchemaQuarantined bool
@@ -132,8 +136,9 @@ func (r Reactor) retryDelay(attempt int) time.Duration {
 // TickOnce tries to dispatch at most one due event for this reactor.
 // It seeds named deliveries ONLY from already committed es_outbox rows,
 // restricted to this reactor's trusted OrganizationID.
-// It then takes a short durable lease, commits that transaction, executes
-// the handler, and finally acknowledges success or schedules retry/DLQ.
+// It takes a durable lease after validating the event and commits that
+// transaction. It checks that the lease is still live before dispatching the
+// handler, then acknowledges success or schedules retry/DLQ.
 //
 // At-least-once delivery is intentional. The handler may run again if a
 // worker crashes after an effect or its lease expires during processing;
@@ -143,11 +148,15 @@ func (r Reactor) retryDelay(attempt int) time.Duration {
 // On handler failure, the report indicates retry or dead-letter state.
 // SQL, registration, lease and integrity errors are returned to the caller.
 func (r Reactor) TickOnce(ctx context.Context, pool *pgxpool.Pool) (ReactorTickReport, error) {
+	return r.tickOnce(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) })
+}
+
+func (r Reactor) tickOnce(ctx context.Context, pool *pgxpool.Pool, commit func(context.Context, pgx.Tx) error) (ReactorTickReport, error) {
 	r, err := r.configured()
 	if err != nil || pool == nil {
 		return ReactorTickReport{}, ErrInvalidEvent
 	}
-	claim, report, err := r.acquireReactorClaim(ctx, pool)
+	claim, report, err := r.acquireReactorClaim(ctx, pool, commit)
 	if err != nil || claim == nil {
 		return report, err
 	}
