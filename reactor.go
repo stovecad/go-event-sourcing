@@ -58,12 +58,17 @@ type Reactor struct {
 
 type ReactorTickReport struct {
 	// Claimed records a committed lease even if it is lost before dispatch.
-	Claimed        bool
-	EventID        int64
+	Claimed bool
+	EventID int64
+	// Attempt is the committed lease's attempt number. For a pending retry
+	// dead-lettered without a new lease, it is the count already consumed.
 	Attempt        int
 	Delivered      bool
 	RetryScheduled bool
-	DeadLettered   bool
+	// DeadLettered records a committed move to the dead-letter queue. When
+	// Claimed is false, the selected pending retry already met the current
+	// MaxAttempts limit and no handler ran.
+	DeadLettered bool
 	// SchemaQuarantined is an operator-action-needed outcome: the upcast
 	// failed before the lease started, no handler ran, and no attempt was consumed.
 	// EventID identifies the quarantined delivery; SchemaErrorCode is a
@@ -147,6 +152,12 @@ func (r Reactor) retryDelay(attempt int) time.Duration {
 // Errors from the domain handler are not persisted or returned verbatim.
 // On handler failure, the report indicates retry or dead-letter state.
 // SQL, registration, lease and integrity errors are returned to the caller.
+// A failed or ambiguous claim COMMIT returns a zero report without dispatch.
+//
+// After a successful tick, a due delivery drain should continue if any of
+// Claimed, DeadLettered or SchemaQuarantined is true. When all are false,
+// the tick selected no due delivery. Seeding or expired-lease maintenance
+// may still have committed.
 func (r Reactor) TickOnce(ctx context.Context, pool *pgxpool.Pool) (ReactorTickReport, error) {
 	return r.tickOnce(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) })
 }

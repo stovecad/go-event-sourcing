@@ -363,8 +363,9 @@ func validDeltas(op Operation, outcome Outcome, d Deltas) bool {
 		if d.ReactorSeedScanned > 2048 || d.ReactorSeedInserted > 64 || d.ReactorSeedInserted > d.ReactorSeedScanned || d.ReactorClaims > 1 {
 			return false
 		}
+		// Dead-lettering can also retire an exhausted retry without a lease.
 		switch outcome {
-		case OutcomeAcknowledged, OutcomeRetryScheduled, OutcomeDeadLettered:
+		case OutcomeAcknowledged, OutcomeRetryScheduled:
 			if d.ReactorClaims != 1 {
 				return false
 			}

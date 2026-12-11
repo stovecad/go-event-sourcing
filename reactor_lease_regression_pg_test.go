@@ -120,10 +120,10 @@ func TestReactorDoesNotDispatchExpiredCommittedClaim(t *testing.T) {
 func TestReactorLowerMaxAttemptsDeadLettersRetriesButPreservesQuarantine(t *testing.T) {
 	pool := poolForTest(t)
 	key := fixtureKey("reactor-lower-max-attempts")
-	events := commitFixture(t, pool, key, 0, "reactor-lower-max-attempts", invite("reader"), invite("reader"))
-	calls := 0
-	worker := fixtureReactor("reactor-lower-max-attempts", func(context.Context, EventEnvelope) error {
-		calls++
+	events := commitFixture(t, pool, key, 0, "reactor-lower-max-attempts", invite("reader"), invite("reader"), invite("reader"))
+	var handled []int64
+	worker := fixtureReactor("reactor-lower-max-attempts", func(_ context.Context, event EventEnvelope) error {
+		handled = append(handled, event.EventID)
 		return nil
 	})
 	if _, err := pool.Exec(ctx, `INSERT INTO es_reactor_deliveries
@@ -133,29 +133,67 @@ func TestReactorLowerMaxAttemptsDeadLettersRetriesButPreservesQuarantine(t *test
 		t.Fatal(err)
 	}
 	worker.MaxAttempts = 2
-	report, err := worker.TickOnce(ctx, pool)
-	if err != nil || report.Claimed || calls != 0 {
-		t.Fatalf("worker dispatched an exhausted retry: report=%+v calls=%d err=%v", report, calls, err)
+	commitFailure := errors.New("fixture rollback at claim commit")
+	report, err := worker.tickOnce(ctx, pool, func(c context.Context, tx pgx.Tx) error {
+		if err := tx.Rollback(c); err != nil {
+			return err
+		}
+		return commitFailure
+	})
+	if !errors.Is(err, commitFailure) || report != (ReactorTickReport{}) || len(handled) != 0 {
+		t.Fatalf("rolled-back exhaustion exposed progress: report=%+v handled=%v err=%v", report, handled, err)
+	}
+	// A drain continues when the tick processes a due delivery, including a
+	// committed transition that takes no lease and runs no handler.
+	var reports []ReactorTickReport
+	for range 3 {
+		report, err := worker.TickOnce(ctx, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !report.Claimed && !report.DeadLettered && !report.SchemaQuarantined {
+			if report.EventID != 0 || report.Attempt != 0 {
+				t.Fatalf("no-due tick reported delivery progress: %+v", report)
+			}
+			break
+		}
+		reports = append(reports, report)
+	}
+	if len(reports) != 2 {
+		t.Fatalf("drain should dead-letter one retry and dispatch one delivery: reports=%+v handled=%v", reports, handled)
+	}
+	retired, delivered := reports[0], reports[1]
+	if retired.Claimed || !retired.DeadLettered || retired.EventID != events[0].EventID ||
+		retired.Attempt != 2 || retired.Delivered || retired.RetryScheduled || retired.SchemaQuarantined ||
+		retired.Seed.Inserted != 1 {
+		t.Fatalf("incorrect committed exhaustion report: %+v", retired)
+	}
+	if !delivered.Claimed || !delivered.Delivered || delivered.DeadLettered || delivered.EventID != events[2].EventID ||
+		delivered.Attempt != 1 || len(handled) != 1 || handled[0] != events[2].EventID {
+		t.Fatalf("drain did not dispatch the next due delivery: report=%+v handled=%v", delivered, handled)
 	}
 	for _, want := range []struct {
 		eventID   int64
 		status    string
 		errorCode string
 		parked    bool
+		attempts  int
 	}{
-		{events[0].EventID, "dead", "attempts_exhausted", false},
-		{events[1].EventID, "pending", ReactorSchemaCodeUnsupported, true},
+		{events[0].EventID, "dead", "attempts_exhausted", false, 2},
+		{events[1].EventID, "pending", ReactorSchemaCodeUnsupported, true, 2},
+		{events[2].EventID, "delivered", "", false, 1},
 	} {
 		var status, errorCode string
 		var attempts int
-		var parked bool
-		if err := pool.QueryRow(ctx, `SELECT status,attempts,last_error_code,next_attempt_at='infinity'::timestamptz
+		var parked, noLease bool
+		if err := pool.QueryRow(ctx, `SELECT status,attempts,last_error_code,next_attempt_at='infinity'::timestamptz,
+ lease_token IS NULL AND lease_until IS NULL
  FROM es_reactor_deliveries WHERE reactor=$1 AND event_id=$2`, worker.Name, want.eventID).
-			Scan(&status, &attempts, &errorCode, &parked); err != nil {
+			Scan(&status, &attempts, &errorCode, &parked, &noLease); err != nil {
 			t.Fatal(err)
 		}
-		if status != want.status || attempts != 2 || errorCode != want.errorCode || parked != want.parked {
-			t.Fatalf("delivery state changed incorrectly: id=%d status=%s attempts=%d code=%s parked=%v", want.eventID, status, attempts, errorCode, parked)
+		if status != want.status || attempts != want.attempts || errorCode != want.errorCode || parked != want.parked || !noLease {
+			t.Fatalf("delivery state changed incorrectly: id=%d status=%s attempts=%d code=%s parked=%v noLease=%v", want.eventID, status, attempts, errorCode, parked, noLease)
 		}
 	}
 }

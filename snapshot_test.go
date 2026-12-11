@@ -2,12 +2,52 @@ package eventsourcing
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+type insertOnlySnapshotTx struct{ pgx.Tx }
+
+type snapshotHeadRow struct{ err error }
+
+func (r snapshotHeadRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*int64) = 1
+	return nil
+}
+
+func (insertOnlySnapshotTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if strings.Contains(query, "es_stream_heads") {
+		return snapshotHeadRow{}
+	}
+	return snapshotHeadRow{err: &pgconn.PgError{Code: "42501"}}
+}
+
+func (insertOnlySnapshotTx) Exec(_ context.Context, query string, _ ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(query, "INSERT INTO es_snapshots") {
+		return pgconn.NewCommandTag("INSERT 0 0"), nil
+	}
+	return pgconn.CommandTag{}, &pgconn.PgError{Code: "42501"}
+}
+
+func TestSnapshotSaveConflictNeedsNoSnapshotReadOrUpdate(t *testing.T) {
+	snapshot, err := NewSnapshot(fixtureKey("insert-only-snapshot"), 1, 2, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (SnapshotStore{}).SaveWithinTx(t.Context(), insertOnlySnapshotTx{}, snapshot); !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("insert-only duplicate writer should see a conflict, got %v", err)
+	}
+}
 
 func snapshotAggregateFixture(t *testing.T) (*AggregateRoot[aggregateTestState], SnapshotCodec[aggregateTestState], AggregateKey) {
 	t.Helper()

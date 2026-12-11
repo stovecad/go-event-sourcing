@@ -8,6 +8,171 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestTypedAliasAppendAndLegacyJSONBReplay(t *testing.T) {
+	pool := poolForTest(t)
+	codec := fixtureTypedCodec()
+	legacyRegistry := NewRegistry()
+	// This was the complete typed registration before the write-only check.
+	if err := legacyRegistry.Register(codec.Type, codec.SchemaVersion, func(payload json.RawMessage) error {
+		_, err := codec.DecodePayload(payload)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := codec.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, payload, recorded string
+	}{
+		{"reordered", `{"role":"reader","Role":"writer"}`, "writer"},
+		{"already-ordered", `{"Role":"writer","role":"reader"}`, "reader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, current := range []bool{false, true} {
+				selected := legacyRegistry
+				key := fixtureKey("typed-alias-" + tc.name + "-legacy")
+				if current {
+					selected = registry
+					key = fixtureKey("typed-alias-" + tc.name + "-current")
+				}
+				root := fixtureTypedRootForKey(t, selected, key)
+				event := Event{Type: codec.Type, SchemaVersion: codec.SchemaVersion, Payload: json.RawMessage(tc.payload)}
+				if err := root.Record(event); err != nil {
+					t.Fatal(err)
+				}
+				state, err := root.State()
+				if err != nil || state.Role != tc.recorded {
+					t.Fatalf("unexpected working state: %+v, %v", state, err)
+				}
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				store := Store{Registry: selected}
+				meta := EventMetadata{CommitID: key.AggregateID, CommandID: key.AggregateID, ActorID: "actor"}
+				envelopes, err := AppendAggregatePendingWithinTx(ctx, tx, store, root, meta)
+				if current && tc.recorded != "reader" {
+					if err != ErrInvalidEvent || len(envelopes) != 0 {
+						t.Fatalf("divergent typed write returned %v (envelopes %d)", err, len(envelopes))
+					}
+					if err := tx.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := root.DiscardPending(); err != nil {
+						t.Fatal(err)
+					}
+					state, err := root.State()
+					if err != nil || root.Version() != 0 || state.Role != "" {
+						t.Fatalf("discarded command has state %+v, version %d, error %v", state, root.Version(), err)
+					}
+					var stored int
+					err = pool.QueryRow(ctx, `SELECT count(*) FROM es_stored_events WHERE aggregate_id = $1`, key.AggregateID).Scan(&stored)
+					if err != nil || stored != 0 {
+						t.Fatalf("rejected append stored history: count %d, error %v", stored, err)
+					}
+					return
+				}
+				if err != nil || len(envelopes) != 1 || string(envelopes[0].Payload) != tc.payload {
+					t.Fatalf("append did not preserve original envelope: count %d, error %v", len(envelopes), err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.AcceptCommitted(envelopes); err != nil {
+					t.Fatal(err)
+				}
+				accepted, err := root.State()
+				if err != nil || accepted.Role != tc.recorded || root.Version() != 1 {
+					t.Fatalf("unexpected accepted state: %+v, version %d, err %v", accepted, root.Version(), err)
+				}
+				readTx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer readTx.Rollback(ctx)
+				store.Registry = registry
+				history, err := store.LoadStreamPageWithinTx(ctx, readTx, key, 0, 2)
+				const normalized = `{"Role": "writer", "role": "reader"}`
+				if err != nil || len(history) != 1 || string(history[0].Payload) != normalized {
+					t.Fatalf("unexpected durable JSONB: %+v, %v", history, err)
+				}
+				fresh := fixtureTypedRootForKey(t, registry, key)
+				if err := fresh.Rehydrate(history); err != nil {
+					t.Fatal(err)
+				}
+				if replayed, err := fresh.State(); err != nil || replayed.Role != "reader" || fresh.Version() != 1 {
+					t.Fatalf("durable replay differs: %+v, version %d, error %v", replayed, fresh.Version(), err)
+				}
+			}
+		})
+	}
+}
+
+func TestTypedAppendJSONBParityIncludesNestedUnicodeAndMaps(t *testing.T) {
+	pool := poolForTest(t)
+	type bag struct {
+		Items []struct{ TypedAliasEmbedded } `json:"items"`
+		Roles map[string]string              `json:"roles"`
+	}
+	codec := TypedEventCodec[bag]{
+		Type: "AliasBag", SchemaVersion: 1, Validate: func(bag) error { return nil },
+	}
+	store := Store{Registry: NewRegistry()}
+	if err := codec.Register(store.Registry); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, payload string
+		wantError     error
+	}{
+		{"nested-unicode", `{"items":[{"\u212a":"reader","k":"writer"}]}`, ErrInvalidEvent},
+		{"distinct-map-keys", `{"roles":{"role":"reader","Role":"writer"}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := fixtureKey(tc.name)
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			ev := Event{Type: codec.Type, SchemaVersion: codec.SchemaVersion, Payload: json.RawMessage(tc.payload)}
+			meta := EventMetadata{CommitID: tc.name, CommandID: tc.name, ActorID: "actor"}
+			envelopes, err := store.AppendWithinTx(ctx, tx, key, 0, meta, []Event{ev})
+			if err != tc.wantError {
+				t.Fatalf("append error %v, want %v", err, tc.wantError)
+			}
+			if tc.wantError != nil {
+				if len(envelopes) != 0 {
+					t.Fatal("rejected write returned envelopes")
+				}
+				return
+			}
+			if len(envelopes) != 1 || string(envelopes[0].Payload) != tc.payload {
+				t.Fatal("append returned a changed envelope")
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			read, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Rollback(ctx)
+			history, err := store.LoadStreamPageWithinTx(ctx, read, key, 0, 2)
+			if err != nil || len(history) != 1 {
+				t.Fatalf("unexpected JSONB history length %d and error %v", len(history), err)
+			}
+			decoded, err := codec.DecodeEnvelope(history[0])
+			if err != nil || len(decoded.Roles) != 2 || decoded.Roles["role"] != "reader" || decoded.Roles["Role"] != "writer" {
+				t.Fatalf("unexpected persisted map keys: %+v, %v", decoded, err)
+			}
+		})
+	}
+}
+
 func TestESGO01j_TypedAggregateAppendInCallerOwnedTransaction(t *testing.T) {
 	pool := poolForTest(t)
 	registry := NewRegistry()
