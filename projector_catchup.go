@@ -38,6 +38,10 @@ func (p Projector) ObserveProjectionLag(
 	pool *pgxpool.Pool,
 	scope ProjectionScope,
 ) (ProjectionLagObservation, error) {
+	return p.observeProjectionLag(ctx, pool, scope, false)
+}
+
+func (p Projector) observeProjectionLag(ctx context.Context, pool *pgxpool.Pool, scope ProjectionScope, shadow bool) (ProjectionLagObservation, error) {
 	var result ProjectionLagObservation
 	if pool == nil || !scope.valid() || p.Name == "" ||
 		p.Generation < 1 || p.AggregateType == "" ||
@@ -54,10 +58,16 @@ func (p Projector) ObserveProjectionLag(
 	if err := state.provenanceError(); err != nil {
 		return result, err
 	}
+	laggingStreams := state.LaggingStreams
+	if shadow {
+		// Shadow completion requires the explicit checkpoints that activation
+		// checks, including checkpoints for heads with no events.
+		laggingStreams = state.mismatchedHeads
+	}
 	return ProjectionLagObservation{
-		LaggingStreams: state.LaggingStreams,
+		LaggingStreams: laggingStreams,
 		LaggingEvents:  state.PendingEvents,
-		CaughtUp:       state.LaggingStreams == 0 && state.PendingEvents == 0,
+		CaughtUp:       laggingStreams == 0 && state.PendingEvents == 0,
 	}, nil
 }
 

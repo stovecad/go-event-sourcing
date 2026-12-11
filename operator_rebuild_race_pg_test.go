@@ -105,3 +105,70 @@ func TestESGO01e1_ShadowRebuildCutoverCannotInterleave(t *testing.T) {
 		t.Fatalf("rebuild/cutover wrote domain events or outbox: events=%d outbox=%d", events, outbox)
 	}
 }
+
+func TestShadowReplayFencesEmptyCheckpointWrites(t *testing.T) {
+	pool := poolForTest(t)
+	shadow := fixtureGenerationProjector(2)
+	key := fixtureKey("shadow-empty-lock")
+	scope := replayFixtureScope(key)
+	if _, err := pool.Exec(ctx, "INSERT INTO es_stream_heads(org_id,aggregate_type,aggregate_id,head_version) VALUES($1,$2,$3,0)",
+		key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	if err := projectionCutoverLockWithinTx(ctx, hold, scope, false); err != nil {
+		t.Fatal(err)
+	}
+	replayCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	type rebuildOutcome struct {
+		result ProjectionRebuildResult
+		err    error
+	}
+	done := make(chan rebuildOutcome, 1)
+	go func() {
+		result, err := shadow.RebuildShadow(replayCtx, pool, scope, 2, 1, 1)
+		done <- rebuildOutcome{result: result, err: err}
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting bool
+		err := hold.QueryRow(replayCtx, `SELECT EXISTS (
+			SELECT 1 FROM pg_locks holder
+			JOIN pg_locks waiter USING (locktype,database,classid,objid,objsubid)
+			WHERE holder.pid=pg_backend_pid() AND holder.locktype='advisory'
+			  AND holder.mode='ExclusiveLock' AND holder.granted
+			  AND waiter.mode='ShareLock' AND NOT waiter.granted
+		)`).Scan(&waiting)
+		if err != nil {
+			t.Fatalf("empty checkpoint did not wait for cutover: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case early := <-done:
+			t.Fatalf("rebuild finished while cutover held the lock: %+v err=%v", early.result, early.err)
+		case <-replayCtx.Done():
+			t.Fatalf("empty checkpoint did not wait for cutover: %v", replayCtx.Err())
+		case <-ticker.C:
+		}
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-done:
+		if outcome.err != nil || !outcome.result.Completed ||
+			outcome.result.ScannedStreams != 1 || outcome.result.AppliedEvents != 0 {
+			t.Fatalf("empty checkpoint did not complete after cutover lock released: %+v err=%v", outcome.result, outcome.err)
+		}
+	case <-replayCtx.Done():
+		t.Fatal(replayCtx.Err())
+	}
+}

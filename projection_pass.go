@@ -12,7 +12,7 @@ import (
 type projectionPassOptions struct {
 	streamLimit, eventLimit, maxPages int
 	pageTimeout                       time.Duration
-	sampleAtBudgetEnd                 bool
+	shadow                            bool
 }
 
 func (p Projector) runProjectionPasses(ctx context.Context, pool *pgxpool.Pool, scope ProjectionScope, after string, options projectionPassOptions) (ProjectionCatchUpReport, error) {
@@ -26,7 +26,7 @@ func (p Projector) runProjectionPasses(ctx context.Context, pool *pgxpool.Pool, 
 		if options.pageTimeout > 0 {
 			pageCtx, cancel = context.WithTimeout(ctx, options.pageTimeout)
 		}
-		page, err := p.SweepPendingPage(pageCtx, pool, scope, result.NextAfterAggregateID, options.streamLimit, options.eventLimit)
+		page, err := p.sweepPendingPage(pageCtx, pool, scope, result.NextAfterAggregateID, options.streamLimit, options.eventLimit, options.shadow)
 		cancel()
 		result.SweepPages++
 		result.ScannedStreams += page.ScannedStreams
@@ -40,7 +40,7 @@ func (p Projector) runProjectionPasses(ctx context.Context, pool *pgxpool.Pool, 
 			continue
 		}
 		result.EndedKeyspacePass = true
-		lag, err := p.ObserveProjectionLag(ctx, pool, scope)
+		lag, err := p.observeProjectionLag(ctx, pool, scope, options.shadow)
 		if err != nil {
 			// A failed observation is not a completed pass. Keep the
 			// last committed cursor and never claim catch-up.
@@ -54,8 +54,8 @@ func (p Projector) runProjectionPasses(ctx context.Context, pool *pgxpool.Pool, 
 			return result, nil
 		}
 	}
-	if options.sampleAtBudgetEnd {
-		lag, err := p.ObserveProjectionLag(ctx, pool, scope)
+	if options.shadow {
+		lag, err := p.observeProjectionLag(ctx, pool, scope, options.shadow)
 		if err != nil {
 			return result, err
 		}

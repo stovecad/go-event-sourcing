@@ -36,6 +36,7 @@ type ProjectionReplayOptions struct {
 // EndOfPass is only a keyspace-scan boundary; it is NOT a completion signal.
 // Completed is returned only after EndOfPass and a generation-scoped lag
 // inspection reporting zero pending events and zero lagging streams.
+// A stream without an explicit checkpoint counts as lagging even at version 0.
 // Concurrent new commits may arrive immediately after the observation.
 // Cursor always identifies the last fully committed stream in the current
 // scan pass; its AfterAggregateID is reset at EndOfPass.
@@ -135,18 +136,9 @@ func (c ProjectionReplayController) Run(
 		return result, ErrInvalidEvent
 	}
 
-	guarded := p
-	originalApply := p.Apply
-	guarded.Apply = func(ctx context.Context, tx pgx.Tx, key AggregateKey, events []EventEnvelope) error {
-		if err := guardShadowRebuildWithinTx(ctx, tx, c.Scope, p.Generation); err != nil {
-			return err
-		}
-		return originalApply(ctx, tx, key, events)
-	}
-
-	progress, err := guarded.runProjectionPasses(ctx, pool, c.Scope, result.Cursor.AfterAggregateID, projectionPassOptions{
+	progress, err := p.runProjectionPasses(ctx, pool, c.Scope, result.Cursor.AfterAggregateID, projectionPassOptions{
 		streamLimit: options.StreamLimit, eventLimit: options.EventLimit, maxPages: options.MaxPages,
-		pageTimeout: options.PageTimeout, sampleAtBudgetEnd: true,
+		pageTimeout: options.PageTimeout, shadow: true,
 	})
 	result.Cursor.AfterAggregateID = progress.NextAfterAggregateID
 	result.Pages = progress.SweepPages

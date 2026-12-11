@@ -1,6 +1,7 @@
 package eventsourcing
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -79,5 +80,43 @@ func TestESRefactorR13_LagProvenanceAndCutoverAcrossAllPaths(t *testing.T) {
 	}
 	if err := fixtureActivate(t, pool, scope, 0, p.Generation); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShadowReplayInitializesEmptyCheckpointsBeforeCutover(t *testing.T) {
+	pool := poolForTest(t)
+	shadow := fixtureGenerationProjector(32)
+	key := fixtureKey("shadow-empty-head")
+	scope := replayFixtureScope(key)
+	if _, err := pool.Exec(ctx, "INSERT INTO es_stream_heads(org_id,aggregate_type,aggregate_id,head_version) VALUES($1,$2,$3,0)",
+		key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixtureActivate(t, pool, scope, 0, shadow.Generation); !errors.Is(err, ErrProjectionNotCaughtUp) {
+		t.Fatalf("activation should require an explicit checkpoint: %v", err)
+	}
+	shadow.Apply = func(context.Context, pgx.Tx, AggregateKey, []EventEnvelope) error {
+		t.Fatal("shadow replay called the reducer for an empty stream")
+		return nil
+	}
+
+	// A resumed pass may already be past an empty head that needs a
+	// checkpoint. The end-of-pass observation must force another pass.
+	controller := ProjectionReplayController{Projector: shadow, Scope: scope}
+	partial, err := controller.Run(ctx, pool, ProjectionReplayOptions{
+		StreamLimit: 2, EventLimit: 1, MaxPages: 1,
+		Cursor: &ProjectionReplayCursor{Scope: scope, Generation: shadow.Generation, AfterAggregateID: key.AggregateID},
+	})
+	if err != nil || partial.Completed || !partial.BudgetExhausted || !partial.EndOfPass ||
+		partial.LaggingStreams != 1 || partial.RemainingEvents != 0 || partial.Cursor.AfterAggregateID != "" {
+		t.Fatalf("shadow replay missed empty head behind cursor: %+v err=%v", partial, err)
+	}
+
+	done, err := shadow.RebuildShadow(ctx, pool, scope, 2, 1, 1)
+	if err != nil || !done.Completed || done.ScannedStreams != 1 || done.AppliedEvents != 0 {
+		t.Fatalf("shadow replay failed to initialize the empty checkpoint: %+v err=%v", done, err)
+	}
+	if err := fixtureActivate(t, pool, scope, 0, shadow.Generation); err != nil {
+		t.Fatalf("completed shadow failed to activate: %v", err)
 	}
 }

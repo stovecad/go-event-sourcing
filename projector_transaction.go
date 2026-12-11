@@ -13,7 +13,7 @@ import (
 // is used ONLY by the legacy full-stream adapter; positive limits are already
 // validated by the page adapter. Both paths retain their source read contract.
 // No event append, outbox or external effect is performed here.
-func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.Pool, key AggregateKey, limit int, maxEventBytes, maxPageBytes int64) (int, error) {
+func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.Pool, key AggregateKey, limit int, maxEventBytes, maxPageBytes int64, shadow bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -22,6 +22,14 @@ func (p Projector) projectStreamTransaction(ctx context.Context, pool *pgxpool.P
 		return 0, err
 	}
 	defer rollbackOwnedTx(ctx, tx)
+	if shadow {
+		// Creating a checkpoint for an empty stream is a write even when
+		// the page has no events to apply.
+		scope := ProjectionScope{Projector: p.Name, OrganizationID: key.OrganizationID, AggregateType: key.AggregateType}
+		if err := guardShadowRebuildWithinTx(ctx, tx, scope, p.Generation); err != nil {
+			return 0, err
+		}
+	}
 	inserted, err := tx.Exec(ctx, "INSERT INTO es_checkpoints(projector,generation,org_id,aggregate_type,aggregate_id,last_version) "+
 		"VALUES($1,$2,$3,$4,$5,0) ON CONFLICT DO NOTHING", p.Name, p.Generation, key.OrganizationID, key.AggregateType, key.AggregateID)
 	if err != nil {

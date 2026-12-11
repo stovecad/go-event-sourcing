@@ -14,6 +14,10 @@ import (
 // A shadow generation is useful only with an isolated read model supplied by
 // Apply; this method does not create tables or switch active generations.
 func (p Projector) ProjectStreamPage(ctx context.Context, pool *pgxpool.Pool, key AggregateKey, limit int) (int, error) {
+	return p.projectStreamPage(ctx, pool, key, limit, false)
+}
+
+func (p Projector) projectStreamPage(ctx context.Context, pool *pgxpool.Pool, key AggregateKey, limit int, shadow bool) (int, error) {
 	if pool == nil || p.Name == "" || p.Generation <= 0 || p.AggregateType == "" || key.OrganizationID == "" || key.AggregateType != p.AggregateType || key.AggregateID == "" || p.Apply == nil || limit < 1 || limit > MaxProjectionPageEvents {
 		return 0, ErrInvalidEvent
 	}
@@ -28,5 +32,5 @@ func (p Projector) ProjectStreamPage(ctx context.Context, pool *pgxpool.Pool, ke
 		ctx, limit = pageCtx, cappedLimit
 		maxEventBytes, maxPageBytes = budget.MaxEventBytes, budget.MaxPageBytes
 	}
-	return p.projectStreamTransaction(ctx, pool, key, limit, maxEventBytes, maxPageBytes)
+	return p.projectStreamTransaction(ctx, pool, key, limit, maxEventBytes, maxPageBytes, shadow)
 }

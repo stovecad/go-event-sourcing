@@ -96,5 +96,5 @@ func (p Projector) ProjectStream(ctx context.Context, pool *pgxpool.Pool, key Ag
 	if pool == nil || p.PageBudget != nil || p.Name == "" || p.Generation <= 0 || p.AggregateType == "" || key.AggregateType != p.AggregateType || p.Apply == nil {
 		return 0, ErrInvalidEvent
 	}
-	return p.projectStreamTransaction(ctx, pool, key, 0, 0, 0)
+	return p.projectStreamTransaction(ctx, pool, key, 0, 0, 0, false)
 }

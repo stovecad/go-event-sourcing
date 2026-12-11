@@ -37,12 +37,27 @@ func (p Projector) SweepPendingPage(
 	streamLimit int,
 	eventLimit int,
 ) (ProjectionSweepPage, error) {
+	return p.sweepPendingPage(ctx, pool, scope, afterAggregateID, streamLimit, eventLimit, false)
+}
+
+func (p Projector) sweepPendingPage(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	scope ProjectionScope,
+	afterAggregateID string,
+	streamLimit, eventLimit int,
+	shadow bool,
+) (ProjectionSweepPage, error) {
 	progress := ProjectionSweepPage{NextAfterAggregateID: afterAggregateID}
 	if pool == nil || !scope.valid() || scope.Projector != p.Name ||
 		scope.AggregateType != p.AggregateType || p.Generation <= 0 ||
 		p.Apply == nil || streamLimit < 1 || streamLimit > MaxProjectionSweepStreams ||
 		eventLimit < 1 || eventLimit > MaxProjectionPageEvents {
 		return progress, ErrInvalidEvent
+	}
+	pending := "h.head_version>COALESCE(c.last_version,0)"
+	if shadow {
+		pending = "(c.last_version IS NULL OR h.head_version>c.last_version)"
 	}
 
 	// Release the query and connection before beginning per-stream
@@ -51,7 +66,7 @@ func (p Projector) SweepPendingPage(
 		"LEFT JOIN es_checkpoints c ON c.projector=$1 AND c.generation=$2 "+
 		"AND c.org_id=h.org_id AND c.aggregate_type=h.aggregate_type AND c.aggregate_id=h.aggregate_id "+
 		"WHERE h.org_id=$3 AND h.aggregate_type=$4 AND h.aggregate_id>$5 "+
-		"AND h.head_version>COALESCE(c.last_version,0) "+
+		"AND "+pending+" "+
 		"ORDER BY h.aggregate_id LIMIT $6",
 		scope.Projector, p.Generation, scope.OrganizationID,
 		scope.AggregateType, afterAggregateID, streamLimit)
@@ -80,7 +95,7 @@ func (p Projector) SweepPendingPage(
 			AggregateType:  scope.AggregateType,
 			AggregateID:    aggregateID,
 		}
-		n, err := p.ProjectStreamPage(ctx, pool, key, eventLimit)
+		n, err := p.projectStreamPage(ctx, pool, key, eventLimit, shadow)
 		if err != nil {
 			progress.EndOfPass = false
 			return progress, err
