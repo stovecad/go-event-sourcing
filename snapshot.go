@@ -102,9 +102,8 @@ func VerifySnapshot(s Snapshot) error {
 // connection pool, commit a transaction or apply migrations.
 type SnapshotStore struct{}
 
-// SaveWithinTx verifies checksums and refuses snapshots beyond the visible
-// committed stream head. Only a strictly newer state schema can replace a
-// snapshot at the same stream version. Equal or older schemas conflict.
+// SaveWithinTx enforces immutable snapshot versions, verifies checksums and
+// refuses snapshots newer than the caller-visible committed stream head.
 // Raw snapshots are trusted internal inputs; the checksum does not prove
 // their state was derived from events. Prefer SaveAggregateSnapshotWithinTx.
 // PLT owns transaction/actor/tenant authorization and the final COMMIT.
@@ -126,32 +125,10 @@ func (SnapshotStore) SaveWithinTx(ctx context.Context, tx pgx.Tx, s Snapshot) er
 	if s.StreamVersion > head {
 		return ErrInvalidSnapshot
 	}
+	// Uniqueness fences every schema version so a duplicate cannot remove a
+	// snapshot required by another compatible reader.
 	tag, err := tx.Exec(ctx, `INSERT INTO es_snapshots(org_id,aggregate_type,aggregate_id,stream_version,state_schema_version,state_payload,checksum)
 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-		s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, s.StreamVersion, s.StateSchemaVersion, []byte(s.State), s.Checksum[:])
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 1 {
-		return nil
-	}
-	// Preserve INSERT-only writes for new snapshots. Only a cache upgrade
-	// needs UPDATE permission, and its predicate arbitrates concurrent upgrades.
-	var existingSchema int
-	if err := tx.QueryRow(ctx, `SELECT state_schema_version FROM es_snapshots
-WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND stream_version=$4`,
-		s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, s.StreamVersion).Scan(&existingSchema); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrSnapshotConflict
-		}
-		return err
-	}
-	if s.StateSchemaVersion <= existingSchema {
-		return ErrSnapshotConflict
-	}
-	tag, err = tx.Exec(ctx, `UPDATE es_snapshots
-SET state_schema_version=$5,state_payload=$6,checksum=$7,created_at=clock_timestamp()
-WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND stream_version=$4 AND state_schema_version<$5`,
 		s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, s.StreamVersion, s.StateSchemaVersion, []byte(s.State), s.Checksum[:])
 	if err != nil {
 		return err

@@ -247,7 +247,7 @@ func TestESGO01b3_RealPostgresSnapshotRollbackDuplicateFutureAndTenant(t *testin
 	}
 }
 
-func TestSnapshotCodecUpgradeRefreshesUnchangedStream(t *testing.T) {
+func TestSnapshotCodecVersionsCanShareDifferentStreamVersions(t *testing.T) {
 	pool := pgSnapshotFixture(t)
 	key := fixtureKey("snapshot-schema-refresh")
 	commitFixture(t, pool, key, 0, "snapshot-schema-refresh", invite("reader"))
@@ -263,49 +263,22 @@ func TestSnapshotCodecUpgradeRefreshesUnchangedStream(t *testing.T) {
 	newCodec := oldCodec
 	newCodec.SchemaVersion++
 	if _, version, report := restoreMemberFixture(t, pool, key, newCodec.SchemaVersion); version != 1 || report.UsedSnapshot || report.ReplayedEvents != 1 {
-		t.Fatalf("old codec did not fall back to source: version=%d report=%+v", version, report)
+		t.Fatalf("new codec did not fall back to source: version=%d report=%+v", version, report)
 	}
-
-	tx, err := pool.Begin(ctx)
+	commitFixture(t, pool, key, 1, "snapshot-schema-next-version", Event{Type: "MembershipActivated", SchemaVersion: 1, Payload: json.RawMessage(`{}`)})
+	if err := root.ApplyHistory(committedHistory(t, pool, key, 1)); err != nil {
+		t.Fatal(err)
+	}
+	saveSnapshot159Root(t, pool, root, newCodec)
+	want, err := root.State()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	if err := SaveAggregateSnapshotWithinTx(ctx, tx, root, newCodec); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, report := restoreMemberFixture(t, pool, key, oldCodec.SchemaVersion); !report.UsedSnapshot || report.ReplayedEvents != 0 {
-		t.Fatalf("rollback did not preserve old snapshot: %+v", report)
-	}
-	newer, err := SnapshotFromAggregate(root, newCodec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	saveSnapshotFixture(t, pool, newer)
-	got, version, report := restoreMemberFixture(t, pool, key, newCodec.SchemaVersion)
-	if version != 1 || !report.UsedSnapshot || report.ReplayedEvents != 0 || got.Role != "reader" || got.Steps != 1 {
-		t.Fatalf("refreshed codec was not restored: state=%+v version=%d report=%+v", got, version, report)
-	}
-
-	tx, err = pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if err := (SnapshotStore{}).SaveWithinTx(ctx, tx, old); !errors.Is(err, ErrSnapshotConflict) {
-		t.Fatalf("older writer replaced the new snapshot: %v", err)
-	}
-	if err := (SnapshotStore{}).SaveWithinTx(ctx, tx, newer); !errors.Is(err, ErrSnapshotConflict) {
-		t.Fatalf("same-schema duplicate replaced snapshot: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, report := restoreMemberFixture(t, pool, key, oldCodec.SchemaVersion); report.UsedSnapshot || report.ReplayedEvents != 1 {
-		t.Fatalf("old codec did not fall back after upgrade: %+v", report)
+	for _, codec := range []SnapshotCodec[pgSnapshotMember]{oldCodec, newCodec} {
+		got, version, report := restoreMemberFixture(t, pool, key, codec.SchemaVersion)
+		if got != want || version != 2 || !report.UsedSnapshot || report.SnapshotVersion != int64(codec.SchemaVersion) || report.ReplayedEvents != 2-codec.SchemaVersion {
+			t.Fatalf("codec %d did not restore its snapshot and suffix: state=%+v version=%d report=%+v", codec.SchemaVersion, got, version, report)
+		}
 	}
 }
 
@@ -558,14 +531,37 @@ func TestDefaultSnapshotRestoreShrinksPageToByteBudget(t *testing.T) {
 	if report, err := RestoreAggregateBudgetedWithinTx(ctx, tx, store, root, codec, budget, nil); !errors.Is(err, ErrReplayBudgetExceeded) || root.Version() != 0 || report != (SnapshotRestoreReport{}) {
 		t.Fatalf("explicit byte budget did not fail atomically: version=%d report=%+v err=%v", root.Version(), report, err)
 	}
-	report, err := RestoreAggregateWithinTx(ctx, tx, store, root, codec, nil)
+	callerCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	deadline, _ := callerCtx.Deadline()
+	tracked := &snapshotPageDeadlineTx{Tx: tx, deadline: deadline}
+	report, err := RestoreAggregateWithinTx(callerCtx, tracked, store, root, codec, nil)
 	if err != nil || root.Version() != 3 || report.UsedSnapshot || report.ReplayedEvents != 3 {
 		t.Fatalf("default restore did not make progress: version=%d report=%+v err=%v", root.Version(), report, err)
+	}
+	if tracked.pages < 2 || tracked.escapedDeadline {
+		t.Fatalf("default restore retries did not honor the caller deadline: pages=%d escaped=%v", tracked.pages, tracked.escapedDeadline)
 	}
 	state, err := root.State()
 	if err != nil || state != 3 {
 		t.Fatalf("restored state did not include every event: %+v err=%v", state, err)
 	}
+}
+
+type snapshotPageDeadlineTx struct {
+	pgx.Tx
+	deadline        time.Time
+	pages           int
+	escapedDeadline bool
+}
+
+func (tx *snapshotPageDeadlineTx) Query(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
+	if query == streamPageBudgetedQuery {
+		tx.pages++
+		deadline, ok := ctx.Deadline()
+		tx.escapedDeadline = tx.escapedDeadline || !ok || deadline.After(tx.deadline)
+	}
+	return tx.Tx.Query(ctx, query, args...)
 }
 
 func TestESGO01b3_PersistedChecksumValidWrongStateIsNotProvenance(t *testing.T) {
