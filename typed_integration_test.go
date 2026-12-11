@@ -351,6 +351,13 @@ func FuzzTypedCodecDuplicateGuardParity(f *testing.F) {
 		`[{"x":1},{"x":2}]`,
 		`{"x":1,"y":2}`,
 		`{"x":"{foo:bar"}`,
+		` { "x": [{}, [], {"é":"},:]","漢":[0, true, false, null, -1.23e+05]}], "y": "" } `,
+		`{"":{"é":1,"é":2}}`,
+		`{"é":1,"é":2}`,
+		`{"":0,"":1}`,
+		`{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"a":2}`,
+		"{\"\xff\": 1, \"\xfe\": 2}",
+		"{\"�\": 1, \"\xfe\": 2}",
 		`"{foo:bar"`,
 		`{}`, `[]`, `null`, `{"x":`,
 	} {
@@ -376,6 +383,33 @@ func FuzzTypedCodecDuplicateGuardParity(f *testing.F) {
 			t.Fatal("invalid input accepted or returned a partial value")
 		}
 	})
+}
+
+func TestTypedCodecDuplicateGuardNearJSONDepthLimit(t *testing.T) {
+	codec := TypedEventCodec[json.RawMessage]{
+		Type: "DeepTypedEvent", SchemaVersion: 1,
+		Validate: func(json.RawMessage) error { return nil },
+	}
+	const depth = 9998
+	prefix, suffix := strings.Repeat("[", depth), strings.Repeat("]", depth)
+	for _, tc := range []struct {
+		name, object string
+		want         error
+	}{
+		{"distinct", `{"x":1,"y":2}`, nil},
+		{"duplicate", `{"x":1,"x":2}`, ErrInvalidEvent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := json.RawMessage(prefix + tc.object + suffix)
+			if !json.Valid(input) {
+				t.Fatal("fixture exceeds the JSON nesting limit")
+			}
+			got, err := codec.DecodePayload(input)
+			if err != tc.want || (err == nil && !bytes.Equal(got, input)) {
+				t.Fatalf("unexpected result for deep JSON: %v", err)
+			}
+		})
+	}
 }
 
 func FuzzTypedCaseFoldParity(f *testing.F) {
