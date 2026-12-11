@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased changes after v0.8.0
+
+- Snapshot bytes remain immutable at a given stream version. Verify codec compatibility and the ability to replay legacy events within the target binary's budget before upgrading or rolling back. [Snapshot schema changes](API.md#snapshot-schema-changes)
+- Append distinguishes normalized JSONB budget refusal from suppressed event inserts. Typed appends verify PostgreSQL replay parity when an object has case-folding aliases. [Append compatibility](API.md#append-and-history-query-compatibility-notes)
+- A committed reactor dead-letter transition can report zero claims when a lower attempt limit exhausts a pending retry. [Reactor observations](observe/README.md)
+- Projection page errors can carry stream context in `*ProjectionStreamError`. Use `errors.Is` for sentinel errors and `errors.As` for typed causes. Code using direct equality or direct type assertions must adapt. [Projection diagnostics](API.md#diagnose-background-work)
+
 ## Unreleased — v0.8.0 candidate
 
 - **Operational Observability:** optional stdlib-only [observe recorder](observe/README.md), fixed validated operation/outcome schema and numeric deltas; Capture/Emit separation preserves caller-owned physical transaction truth and lease boundaries. No root runtime change, new dependency, SDK, exporter or migration.
