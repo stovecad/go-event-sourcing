@@ -2,11 +2,8 @@ package eventsourcing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"time"
 	"unicode/utf8"
@@ -69,10 +66,8 @@ func normalizeTimerCommand(k TimerKey, cmd ScheduledCommand) (ScheduledCommand, 
 
 func timerCommandID(ref TimerRef) string {
 	k := ref.Key
-	input := fmt.Sprintf("stovecad/timer-command/v1/%d:%s/%d:%s/%d:%s/%d",
-		len(k.ProducerContext), k.ProducerContext, len(k.OrganizationID), k.OrganizationID, len(k.TimerID), k.TimerID, ref.Generation)
-	digest := sha256.Sum256([]byte(input))
-	return "sc-es-timer-v1-" + hex.EncodeToString(digest[:])
+	return lengthDelimitedV1ID("stovecad/timer-command/v1/", "sc-es-timer-v1-",
+		ref.Generation, k.ProducerContext, k.OrganizationID, k.TimerID)
 }
 
 func insertTimer(ctx context.Context, tx pgx.Tx, ref TimerRef, cmd ScheduledCommand) error {

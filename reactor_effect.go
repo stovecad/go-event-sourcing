@@ -2,9 +2,6 @@ package eventsourcing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,10 +45,7 @@ func ReactorIdempotencyKey(organizationID, reactor string, eventID int64) (strin
 }
 
 func reactorEffectKey(organizationID, reactor string, eventID int64) string {
-	prefixed := fmt.Sprintf("stovecad/reactor-effect/v1/%d:%s/%d:%s/%d",
-		len(organizationID), organizationID, len(reactor), reactor, eventID)
-	digest := sha256.Sum256([]byte(prefixed))
-	return "sc-es-v1-" + hex.EncodeToString(digest[:])
+	return lengthDelimitedV1ID("stovecad/reactor-effect/v1/", "sc-es-v1-", eventID, organizationID, reactor)
 }
 
 // A predicate evaluated by UPDATE before a row-lock wait can observe a live
