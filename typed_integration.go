@@ -48,7 +48,11 @@ func (c TypedEventCodec[T]) DecodePayload(payload json.RawMessage) (T, error) {
 	if !json.Valid(payload) || bytes.Equal(bytes.TrimSpace(payload), []byte("null")) {
 		return zero, ErrInvalidEvent
 	}
-	if bytes.IndexByte(payload, '{') >= 0 {
+	// Every JSON object member needs a colon. Valid JSON with fewer than
+	// two colon bytes cannot contain duplicate keys, even when some colons
+	// occur inside strings. Ambiguous inputs retain the full token walk.
+	firstColon := bytes.IndexByte(payload, ':')
+	if firstColon >= 0 && bytes.IndexByte(payload[firstColon+1:], ':') >= 0 && bytes.IndexByte(payload, '{') >= 0 {
 		keys := json.NewDecoder(bytes.NewReader(payload))
 		keys.UseNumber()
 		if !hasUniqueJSONKeys(keys) {

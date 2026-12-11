@@ -1,6 +1,7 @@
 package eventsourcing
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -242,5 +243,58 @@ func TestESGO01j_RejectMissingCodecAndMarshalFailure(t *testing.T) {
 	}
 	if _, err := badJSON.Encode(make(chan int)); !errors.Is(err, ErrInvalidEvent) {
 		t.Fatalf("unsupported JSON payload marshaled: %v", err)
+	}
+}
+
+// The cheap guard is only a sufficient condition for skipping the original
+// token walk. Keep its accept/reject behavior for arbitrary valid JSON,
+// including escaped keys, nested objects, arrays and colons inside strings.
+func FuzzTypedCodecDuplicateGuardParity(f *testing.F) {
+	for _, input := range []string{
+		`{"name":"fixed"}`,
+		`{"name":"with:colon"}`,
+		`{"name":{}}`,
+		`{"name":1,"name":2}`,
+		`{"name":1,"\u006eame":2}`,
+		`{"outer":[{"x":1,"x":2}]}`,
+		`[{"x":1},{"x":2}]`,
+		`{"x":1,"y":2}`,
+		`{"x":"{foo:bar"}`,
+		`"{foo:bar"`,
+		`{}`, `[]`, `null`, `{"x":`,
+	} {
+		f.Add([]byte(input))
+	}
+	f.Fuzz(func(t *testing.T, input []byte) {
+		codec := TypedEventCodec[json.RawMessage]{
+			Type: "DuplicateGuardParity", SchemaVersion: 1,
+			Validate: func(json.RawMessage) error { return nil },
+		}
+		wantValid := json.Valid(input) && !bytes.Equal(bytes.TrimSpace(input), []byte("null"))
+		if wantValid && bytes.IndexByte(input, '{') >= 0 {
+			keys := json.NewDecoder(bytes.NewReader(input))
+			keys.UseNumber()
+			wantValid = hasUniqueJSONKeys(keys)
+		}
+		got, err := codec.DecodePayload(input)
+		if wantValid {
+			if err != nil || !bytes.Equal(got, bytes.TrimSpace(input)) {
+				t.Fatal("valid input changed by duplicate guard")
+			}
+		} else if !errors.Is(err, ErrInvalidEvent) || got != nil {
+			t.Fatal("invalid input accepted or returned a partial value")
+		}
+	})
+}
+
+func BenchmarkTypedCodecSingleFieldDecode(b *testing.B) {
+	codec := fixtureTypedCodec()
+	payload := json.RawMessage(`{"role":"reader"}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got, err := codec.DecodePayload(payload); err != nil || got.Role != "reader" {
+			b.Fatal("single-field decode failed")
+		}
 	}
 }
