@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,7 +19,8 @@ import (
 
 type appendCountingTx struct {
 	pgx.Tx
-	calls int
+	calls     int
+	afterExec func(string, pgconn.CommandTag)
 }
 
 func TestStoreAppendSingleSchemaVersionRange(t *testing.T) {
@@ -69,7 +71,11 @@ func TestStoreAppendSingleSchemaVersionRange(t *testing.T) {
 
 func (tx *appendCountingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tx.calls++
-	return tx.Tx.Exec(ctx, sql, args...)
+	tag, err := tx.Tx.Exec(ctx, sql, args...)
+	if err == nil && tx.afterExec != nil {
+		tx.afterExec(sql, tag)
+	}
+	return tag, err
 }
 
 func (tx *appendCountingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -353,6 +359,104 @@ func TestStoreAppendBatchFailureRequiresWholeCallerRollback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoreAppendCancelBetweenChunksRequiresWholeCallerRollback(t *testing.T) {
+	pool := poolForTest(t)
+	store := fixtureStore()
+	key := fixtureKey("append-cancel-between-chunks")
+	commitFixture(t, pool, key, 0, "before-append-cancel", invite("baseline"))
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := tx.Conn()
+	rollback := func() error {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return tx.Rollback(cleanupCtx)
+	}
+	defer func() { _ = rollback() }()
+
+	meta := EventMetadata{CommitID: "append-cancel", CommandID: "append-cancel", ActorID: "actor"}
+	if _, err := tx.Exec(ctx, `INSERT INTO es_test_member_view VALUES ($1,$2,$3,'staged','owner',1)`,
+		key.OrganizationID, key.AggregateType, key.AggregateID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertReceiptWithinTx(ctx, tx, Receipt{
+		Key: key, CommandID: meta.CommandID, ActorID: meta.ActorID, CanonicalDigest: "digest",
+		OriginalExpectedVersion: 1, Outcome: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.AppendWithIntegrationWithinTx(ctx, tx, key, 1, meta, []Event{invite("staged")}, IntegrationMapping{
+		ProducerContext: "test", Map: func(EventEnvelope) ([]IntegrationEvent, error) {
+			return []IntegrationEvent{{Type: "MemberInvited", SchemaVersion: 1, Payload: json.RawMessage(`{}`)}}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type inventory struct {
+		head, events, outbox, integration, receipts, authority int64
+	}
+	assertInventory := func(db interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}, want inventory) {
+		t.Helper()
+		readCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var got inventory
+		err := db.QueryRow(readCtx, `SELECT
+ (SELECT head_version FROM es_stream_heads WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3),
+ (SELECT count(*) FROM es_stored_events), (SELECT count(*) FROM es_outbox),
+ (SELECT count(*) FROM es_integration_events), (SELECT count(*) FROM es_receipts),
+ (SELECT count(*) FROM es_test_member_view)`, key.OrganizationID, key.AggregateType, key.AggregateID).
+			Scan(&got.head, &got.events, &got.outbox, &got.integration, &got.receipts, &got.authority)
+		if err != nil || got != want {
+			t.Fatalf("append inventory got %+v, want %+v, err=%v", got, want, err)
+		}
+	}
+
+	const firstChunkSize = 256
+	events := make([]Event, firstChunkSize+1)
+	for i := range events {
+		events[i] = invite("batch")
+	}
+	staged := inventory{head: 2, events: firstChunkSize + 2, outbox: firstChunkSize + 2, integration: 1, receipts: 1, authority: 1}
+	appendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var outboxWrites int
+	var headAdvanced bool
+	counted := &appendCountingTx{Tx: tx, afterExec: func(sql string, tag pgconn.CommandTag) {
+		switch {
+		case strings.HasPrefix(sql, "INSERT INTO es_outbox("):
+			outboxWrites++
+			if outboxWrites == 1 {
+				cancel()
+				if tag.RowsAffected() != firstChunkSize {
+					t.Fatalf("first outbox write inserted %d rows, want %d", tag.RowsAffected(), firstChunkSize)
+				}
+				// Observe the staged prefix while the caller is still in this
+				// hook, before append can attempt the next chunk.
+				assertInventory(tx, staged)
+			}
+		case strings.HasPrefix(sql, "UPDATE es_stream_heads "):
+			headAdvanced = true
+		}
+	}}
+	stored, err := store.AppendWithinTx(appendCtx, counted, key, 2, meta, events)
+	if !errors.Is(err, context.Canceled) || stored != nil || outboxWrites != 1 || headAdvanced {
+		t.Fatalf("append returned err=%v envelopes=%d outbox writes=%d head advanced=%t", err, len(stored), outboxWrites, headAdvanced)
+	}
+	if !conn.IsClosed() && conn.PgConn().TxStatus() == 'T' {
+		assertInventory(tx, staged)
+	}
+	if err := rollback(); err != nil && !conn.IsClosed() {
+		t.Fatalf("caller rollback: %v", err)
+	}
+	assertInventory(pool, inventory{head: 1, events: 1, outbox: 1})
 }
 
 func installAppendFailureTriggers(t *testing.T, tx pgx.Tx) {
