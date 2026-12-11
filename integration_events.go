@@ -102,6 +102,39 @@ func mapIntegrationEvents(ctx context.Context, stored []EventEnvelope, mapping I
 	return out, nil
 }
 
+func insertIntegrationEventsWithinTx(ctx context.Context, tx pgx.Tx, producerContext string, messages []IntegrationEnvelope) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sourceIDs := make([]int64, len(messages))
+	ordinals := make([]int32, len(messages))
+	eventTypes := make([]string, len(messages))
+	schemaVersions := make([]int32, len(messages))
+	payloads := make([][]byte, len(messages))
+	for i, message := range messages {
+		sourceIDs[i] = message.SourceEventID
+		ordinals[i] = int32(message.Ordinal)
+		eventTypes[i] = message.Type
+		schemaVersions[i] = int32(message.SchemaVersion)
+		payloads[i] = message.Payload
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO es_integration_events(source_event_id,integration_ordinal,producer_context,event_type,event_schema_version,payload)
+SELECT source_event_id,integration_ordinal,$1,event_type,event_schema_version,payload
+FROM unnest($2::bigint[],$3::integer[],$4::text[],$5::integer[],$6::bytea[])
+  WITH ORDINALITY AS batch(source_event_id,integration_ordinal,event_type,event_schema_version,payload,position)
+ORDER BY position`, producerContext, sourceIDs, ordinals, eventTypes, schemaVersions, payloads)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != int64(len(messages)) {
+		return ErrEventGap
+	}
+	return nil
+}
+
 // AppendWithIntegrationWithinTx delegates the domain CAS, immutable events
 // and original outbox writes to AppendWithinTx exactly once. Migration 0008
 // is required even for a zero-output mapper. The caller must authorize,
@@ -134,18 +167,8 @@ func (s Store) AppendWithIntegrationWithinTx(ctx context.Context, tx pgx.Tx, key
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, m := range messages {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		tag, err := tx.Exec(ctx, "INSERT INTO es_integration_events(source_event_id,integration_ordinal,producer_context,event_type,event_schema_version,payload) VALUES($1,$2,$3,$4,$5,$6)",
-			m.SourceEventID, m.Ordinal, m.ProducerContext, m.Type, m.SchemaVersion, []byte(m.Payload))
-		if err != nil {
-			return nil, nil, err
-		}
-		if tag.RowsAffected() != 1 {
-			return nil, nil, ErrEventGap
-		}
+	if err := insertIntegrationEventsWithinTx(ctx, tx, mapping.ProducerContext, messages); err != nil {
+		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
