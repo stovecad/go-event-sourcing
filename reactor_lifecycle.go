@@ -57,6 +57,9 @@ func (r Reactor) acquireReactorClaim(ctx context.Context, pool *pgxpool.Pool, co
 		if err := r.deadLetterExhaustedReactorRetryWithinTx(ctx, tx, eventID); err != nil {
 			return nil, ReactorTickReport{}, err
 		}
+		report.EventID = eventID
+		report.Attempt = previousAttempts
+		report.DeadLettered = true
 	default:
 		envelope, err := r.loadClaimedReactorEnvelopeWithinTx(ctx, tx, eventID)
 		if err != nil {

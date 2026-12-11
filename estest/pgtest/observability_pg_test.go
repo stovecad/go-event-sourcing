@@ -479,6 +479,25 @@ func TestObservabilityPGReactorTimer(t *testing.T) {
 		sample := h.rec.Capture(start, ob.OpReactorTick, got, d)
 		h.protected = false
 		h.emit(sample, ob.OpReactorTick, out, d)
+		if out == ob.OutcomeRetryScheduled {
+			// Retire the pending retry under a lower limit without taking a lease.
+			r.MaxAttempts = 1
+			if _, err := p.Exec(c, `UPDATE es_reactor_deliveries SET next_attempt_at=clock_timestamp()
+ WHERE reactor=$1 AND event_id=$2 AND status='pending'`, r.Name, report.EventID); err != nil {
+				t.Fatal(err)
+			}
+			h.protected = true
+			start := h.rec.Start()
+			exhausted, err := r.TickOnce(c, p)
+			if err != nil || !exhausted.DeadLettered || exhausted.Claimed || exhausted.EventID != report.EventID ||
+				exhausted.Attempt != report.Attempt || calls != 1 {
+				t.Fatalf("exhausted retry report %+v after %+v, handler calls %d, error %v", exhausted, report, calls, err)
+			}
+			d := ob.Deltas{ReactorSeedScanned: int64(exhausted.Seed.Scanned), ReactorSeedInserted: int64(exhausted.Seed.Inserted)}
+			sample := h.rec.Capture(start, ob.OpReactorTick, ob.OutcomeDeadLettered, d)
+			h.protected = false
+			h.emit(sample, ob.OpReactorTick, ob.OutcomeDeadLettered, d)
+		}
 		if out == ob.OutcomeAcknowledged {
 			h.protected = true
 			start = h.rec.Start()

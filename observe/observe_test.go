@@ -122,7 +122,7 @@ func TestSourceShapeP2(t *testing.T) {
 	for _, out := range []Outcome{OutcomeAcknowledged, OutcomeRetryScheduled, OutcomeDeadLettered, OutcomeQuarantined, OutcomeNoDue, OutcomeError, OutcomeLeaseLost} {
 		for _, claim := range []int64{0, 1, 2, -1} {
 			claimOK := claim >= 0 && claim <= 1
-			if out == OutcomeAcknowledged || out == OutcomeRetryScheduled || out == OutcomeDeadLettered {
+			if out == OutcomeAcknowledged || out == OutcomeRetryScheduled {
 				claimOK = claim == 1
 			}
 			if out == OutcomeQuarantined || out == OutcomeNoDue {
