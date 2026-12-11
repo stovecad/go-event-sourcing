@@ -67,6 +67,7 @@ Prefer additive changes; preserve exported types, aliases, error identities, tra
 
 - With valid append arguments and a nil Registry, AppendWithinTx returns ErrUnsupportedSchema before SQL. Other invalid arguments may return ErrInvalidEvent. Preserve error identity; changing this sentinel would be a compatibility decision.
 - AppendWithinTx rejects an event whose stored JSONB text would exceed MaxEventPageEventBytes (8 MiB) with ErrReplayBudgetExceeded. This applies to aggregate and integration appends as well. Roll back the full transaction on this error. Count-only readers remain available for previously committed events over this limit.
+- An append can insert several event rows in one statement and their outbox rows in a following statement within the same transaction. Application-defined statement-level triggers on these tables must handle multi-row inserts.
 - EventQueryFilter accepts at most MaxEventQueryEventTypes (32) entries, including repeats; each name is nonempty and at most 128 bytes. Empty selects all types. The same validation applies to budgeted history queries.
 - After physical COMMIT, AcceptCommitted takes the original append-returned envelopes, not JSONB readback. It compares compact bytes, not semantic JSON equality. Resolve uncertain outcomes via durable receipt/history and rehydrate a fresh root; never acknowledge a guessed commit.
 - TypedEventCodec rejects repeated JSON object keys at any depth. Raw event codecs and reducers must account for PostgreSQL JSONB normalization.
