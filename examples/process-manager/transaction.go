@@ -155,23 +155,18 @@ FROM es_timers WHERE producer_context=$1 AND org_id=$2 AND timer_id=$3 AND gener
 }
 
 func receipt(ctx context.Context, tx pgx.Tx, s scope, c command) (*outcome, error) {
-	var actor, digest string
-	var expected int64
-	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT actor_id,digest,original_expected_version,
-CASE WHEN octet_length(outcome::text)<=65536 THEN outcome ELSE NULL END
-FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id=$4`,
-		s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, c.ID).Scan(&actor, &digest, &expected, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	saved, err := (es.Store{}).ReadReceiptWithinTx(ctx, tx, s.Key, c.ID, 64<<10)
+	if errors.Is(err, es.ErrReceiptOutcomeTooLarge) {
+		return nil, inconsistent
 	}
-	if err != nil {
+	if err != nil || saved == nil {
 		return nil, err
 	}
 	var o outcome
-	d := json.NewDecoder(bytes.NewReader(raw))
+	d := json.NewDecoder(bytes.NewReader(saved.Outcome))
 	d.DisallowUnknownFields()
-	if actor != c.Actor || digest != c.digest(s) || expected != c.Expected || d.Decode(&o) != nil ||
+	if saved.ActorID != c.Actor || saved.CanonicalDigest != c.digest(s) ||
+		saved.OriginalExpectedVersion != es.ExpectedVersion(c.Expected) || d.Decode(&o) != nil ||
 		o.State.Scope != s || !o.State.valid() || o.Kind != c.Kind || o.Version < 1 || o.EventID < 1 {
 		return nil, inconsistent
 	}

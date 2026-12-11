@@ -8,6 +8,7 @@
 | Domain commands | NewAggregateRoot, AddPartial, TypedAggregateReducer, Record, PendingEvents | Non-concurrent root; pure domain reducers and deep clone |
 | Rehydrate | ReplayAggregatePageBudgetedWithinTx, RestoreAggregateBudgetedWithinTx | Private state until complete; caller owns read transaction |
 | Authoritative append | AppendAggregatePendingWithinTx, Store.AppendWithinTx, InsertReceiptWithinTx | Caller owns authorization, CAS, transaction and receipt policy |
+| Command receipt recovery | Store.ReadReceiptWithinTx | Caller owns authorization, the command fence and verification of the original request |
 | Incoming messages (opt-in) | Store.ClaimInboxWithinTx, InboxClaim.CompleteWithinTx, Store.ReadInboxWithinTx | Claim before effects; caller-owned bounded READ COMMITTED tx, original receipt, rollback and physical COMMIT |
 | Process state (recipe) | Existing typed aggregate, Store, Receipt and Durable Timers APIs | Application-owned process state/fence/authorization; no new process store |
 | Postcommit | AcceptCommitted, SaveAggregateSnapshotWithinTx | Actual successful physical commit first; snapshot in separate tx |
@@ -19,6 +20,12 @@
 ## Command integration contract
 
 Construct a private root from trusted domain configuration. Restore using bounded reads, possibly from a committed snapshot. Complete is an observation of source head, not fresh authorization. Stage domain events. In the final authoritative transaction, verify current grant/fence, command idempotency and expected version; append pending events, required authoritative mutations and receipt together. Roll back on a known failure. Only after physical COMMIT acknowledge the root. An unknown COMMIT outcome or failed postcommit acknowledgment requires discarding the entire local root and resolving the original receipt/history under current authorization, not blindly issuing another append. Snapshot only committed state. Never use projector or snapshot state as an authority substitute.
+
+### Read the original command receipt
+
+Call `store.ReadReceiptWithinTx(ctx, tx, key, commandID, maxOutcomeBytes)` in an authorized transaction. A positive `maxOutcomeBytes` limits the JSONB text returned by PostgreSQL. The method returns the receipt visible to the current statement, `(nil, nil)` if there is no visible row, or `ErrReceiptOutcomeTooLarge` if the outcome exceeds the limit. As with other JSONB reads, the returned bytes use PostgreSQL's representation. The read works in a read-only transaction and uses the existing receipts table.
+
+For a duplicate command or an uncertain COMMIT, reauthorize in a fresh transaction on the authoritative database. Compare the original actor, digest and expected version before returning the outcome. A read in the original write transaction can see tentative rows. If the original COMMIT is still in doubt, acquire the application's command or stream fence and recheck the receipt before treating absence as grounds for a retry. See the [process manager example](examples/process-manager/transaction.go).
 
 ## Compatibility decisions
 

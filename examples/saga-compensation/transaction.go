@@ -178,25 +178,23 @@ func eventExists(ctx context.Context, tx pgx.Tx, s scope, c command) (bool, erro
 	return found, err
 }
 func readReceipt(ctx context.Context, tx pgx.Tx, s scope, c *command) ([]byte, error) {
-	var actor, digest string
-	var expected int64
-	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT actor_id,digest,original_expected_version,CASE WHEN octet_length(outcome::text)<=65536 THEN outcome END FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id=$4`, s.Key.OrganizationID, s.Key.AggregateType, s.Key.AggregateID, c.ID).Scan(&actor, &digest, &expected, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	saved, err := (es.Store{}).ReadReceiptWithinTx(ctx, tx, s.Key, c.ID, 64<<10)
+	if errors.Is(err, es.ErrReceiptOutcomeTooLarge) {
+		return nil, inconsistent
 	}
-	if err != nil {
+	if err != nil || saved == nil {
 		return nil, err
 	}
+	expected := int64(saved.OriginalExpectedVersion)
 	// A new timer invocation has no scheduled expected version. For recovery,
 	// use the original receipt's observed version, never the current head.
 	if c.firing() && c.Expected == -1 {
 		c.Expected = expected
 	}
-	if actor != c.Actor || expected != c.Expected || digest != c.digest(s) || len(raw) == 0 {
+	if saved.ActorID != c.Actor || expected != c.Expected || saved.CanonicalDigest != c.digest(s) || len(saved.Outcome) == 0 {
 		return nil, inconsistent
 	}
-	return raw, nil
+	return saved.Outcome, nil
 }
 func decodeOutcome(raw []byte) (outcome, error) {
 	var o outcome

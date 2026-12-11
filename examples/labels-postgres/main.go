@@ -150,14 +150,7 @@ func verify(ctx context.Context, f *fixture, store es.Store, committed es.EventE
 	if !page.Complete || page.Applied != 1 || replayed.Version() != 1 || len(replayed.PendingEvents()) != 0 || !slices.Equal(s.Labels, []string{label}) {
 		return errors.New("replayed state mismatch")
 	}
-	var actor, digest string
-	var expected int64
-	var ok bool
-	// Receipt and outbox inspection is read-only fixture verification, not
-	// a production receipt lookup API or an external delivery acknowledgment.
-	err = tx.QueryRow(ctx, `SELECT actor_id,digest,original_expected_version,outcome = '{"ok":true}'::jsonb
-FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND command_id=$4`,
-		key.OrganizationID, key.AggregateType, key.AggregateID, meta.CommandID).Scan(&actor, &digest, &expected, &ok)
+	receipt, err := store.ReadReceiptWithinTx(ctx, tx, key, meta.CommandID, 1024)
 	if err != nil {
 		return err
 	}
@@ -165,7 +158,11 @@ FROM es_receipts WHERE org_id=$1 AND aggregate_type=$2 AND aggregate_id=$3 AND c
 	if err != nil {
 		return err
 	}
-	if actor != meta.ActorID || digest != fmt.Sprintf("%x", sha256.Sum256(payload.Payload)) || expected != 0 || !ok {
+	var outcome map[string]json.RawMessage
+	if receipt == nil || receipt.ActorID != meta.ActorID ||
+		receipt.CanonicalDigest != fmt.Sprintf("%x", sha256.Sum256(payload.Payload)) ||
+		receipt.OriginalExpectedVersion != 0 || json.Unmarshal(receipt.Outcome, &outcome) != nil ||
+		len(outcome) != 1 || string(outcome["ok"]) != "true" {
 		return errors.New("persisted receipt mismatch")
 	}
 	var events, receipts, outbox, matching int
